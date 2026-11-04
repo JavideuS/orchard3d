@@ -1,0 +1,20 @@
+{
+  "MIR3_T03": {"verdict": "usable", "note": "pass (Unity, 29 Oct)"},
+  "MIR3_T09": {"verdict": "usable", "note": "pass (Unity, 29 Oct)"},
+  "MIR3_T21": {"verdict": "usable", "note": "pass (Unity, 29 Oct)"},
+  "MIR3_T34": {"verdict": "usable", "note": "good, would pass (Blender, 29 Oct)"},
+  "MIR3_T33": {"verdict": "usable", "note": "3 main branches, good proportions; thin trunk but a small tree"},
+  "MIR3_T31": {"verdict": "borderline", "note": "tree structure, but scan errors make some branches reconnect"},
+  "MIR3_T19": {"verdict": "borderline", "note": "in doubt: odd height and branches"},
+  "MIR3_T04": {"verdict": "reject", "note": "doesn't look like a tree, bark can't save it"},
+  "MIR3_T01": {"verdict": "young", "note": "a young tree, too few big forks; base odd"},
+  "MIR3_T14": {"verdict": "reject", "note": "rejected rightly (Unity, 29 Oct)"},
+  "MIR3_T24": {"verdict": "reject", "note": "rejected rightly (Unity, 29 Oct)"},
+  "MIR3_T26": {"verdict": "young", "note": "rejected rightly for size (Unity, 29 Oct); young since 1 Nov"},
+  "MIR3_T44": {"verdict": "reject", "note": "rejected rightly (Unity, 29 Oct)"},
+  "MIR3_T52": {"verdict": "young", "note": "rejected rightly for size (Unity, 29 Oct); young since 1 Nov"},
+  "MIR3_T57": {"verdict": "young", "note": "rejected rightly for size (Unity, 29 Oct); young since 1 Nov"},
+  "MIR3_T61": {"verdict": "young", "note": "rejected rightly for size (Unity, 29 Oct); young since 1 Nov"},
+  "MIR3_T62": {"verdict": "reject", "note": "rejected rightly (Unity, 29 Oct)"},
+  "MIR3_T66": {"verdict": "reject", "note": "rejected rightly (Unity, 29 Oct)"}
+}

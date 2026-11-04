@@ -1,0 +1,431 @@
+"""Phase 2: level-set skeleton of a single tree.
+
+Method (Verroust & Lazarus 2000, as used by TreeQSM):
+  1. k-nearest-neighbour graph over the working (voxel) cloud. Disconnected pieces
+     (photogrammetry gaps in thin twigs) are chained together: a minimum spanning tree
+     over the pieces, where a link costs its gap, more when it runs across the branch
+     direction at its ends. So a dotted twig becomes a chain of short links instead of
+     a fan of long straight ones to the trunk ("--bridge main": old rule, every piece
+     straight to the largest one).
+  2. Trunk base = the largest connected patch of the lowest slice (drops
+     ground debris). Geodesic distance from all of its points.
+  3. Slice by geodesic distance; split each slice into connected clusters.
+     Clusters of the same slice that overlap (arcs of one hollow limb ring)
+     are merged, which removes the parallel "diamond" chains.
+  4. Parent of a cluster = the cluster its shortest path to the base comes from.
+  5. Smoothing of node positions along the tree (default 3 passes).
+  6. Radius from the full-resolution points in the plane across the branch: a robust
+     circle fit where the bark shell is resolved (recovers half rings seen from above,
+     and re-centres the node), else the median distance to the axis.
+
+Usage:
+    python pipeline/02_skeleton.py work/<Tree_ID> [--cloud 01_voxel40mm.ply]
+        [--smooth-iters 3] [--no-merge] [--bridge chain|main] [--out 02_skeleton_raw] [--plot]
+
+Writes into the work dir:
+    <out>.json    nodes {id, xyz, radius, parent, level, n_points}
+    <out>.obj     polylines, for overlaying in CloudCompare
+    <out>.png     side views + trunk-base close-up over the cloud (with --plot)
+"""
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import open3d as o3d
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components, dijkstra
+from scipy.spatial import cKDTree
+
+K_NEIGHBOURS = 10
+MAX_EDGE_FACTOR = 3.0   # kNN edges longer than this x voxel size are dropped
+BIN_FACTOR = 1.5        # slice width = this x voxel size
+BASE_SLICE_M = 0.10
+BASE_RING_FACTOR = 1.4  # base points farther than this x median ring radius = ground debris
+MIN_RADIUS_M = 0.003
+CIRCLE_MIN_POINTS = 15      # circle fit only where the shell is resolved...
+CIRCLE_MIN_RADIUS_M = 0.012 # ...i.e. enough points and a median radius of at least this
+CIRCLE_MAX_GROWTH = 2.5     # accept a fitted radius up to this x the median-distance radius
+CIRCLE_MAX_RMS = 0.35       # and only if the residual rms is below this share of the radius
+SMOOTH_LAMBDA = 0.5
+BRIDGE_ANGLE_WEIGHT = 1.0  # link cost = gap x (1 + this x (1 - |cos|) to the branch direction)
+BRIDGE_DIR_RADIUS_M = 0.15 # branch direction at a link end: PCA of the piece's points within this
+BRIDGE_ELONGATION = 3.0    # ...used only if clearly elongated (l1 > this x l2)
+BRIDGE_SEARCH_M = 1.5      # candidate links between pieces up to this gap
+DEFAULT_SMOOTH_ITERS = 3
+
+
+def load_points(path):
+    return np.asarray(o3d.io.read_point_cloud(str(path)).points)
+
+
+def knn_graph(pts, k, max_edge):
+    dist, idx = cKDTree(pts).query(pts, k=k + 1)
+    rows = np.repeat(np.arange(len(pts)), k)
+    cols = idx[:, 1:].ravel()
+    d = dist[:, 1:].ravel()
+    keep = d <= max_edge
+    return rows[keep], cols[keep], d[keep]
+
+
+def end_direction(pts, i, members):
+    """Unit branch direction of a piece at point i, or None where it is not elongated."""
+    q = pts[members][np.linalg.norm(pts[members] - pts[i], axis=1) < BRIDGE_DIR_RADIUS_M]
+    if len(q) < 3:
+        return None
+    q = q - q.mean(0)
+    w, v = np.linalg.eigh(q.T @ q)
+    return v[:, 2] if w[2] > BRIDGE_ELONGATION * max(w[1], 1e-12) else None
+
+
+def chain_components(pts, rows, cols, d):
+    """Connect the pieces through each other: Kruskal over candidate links between pieces
+    (shortest gap of each pair within BRIDGE_SEARCH_M), cost raised for links that leave
+    a piece sideways. Pieces with no candidate fall back to the shortest link to the tree."""
+    n = len(pts)
+    g = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
+    n_comp, labels = connected_components(g, directed=False)
+    if n_comp == 1:
+        return rows, cols, d, 0
+    members = [np.flatnonzero(labels == c) for c in range(n_comp)]
+    trees = [cKDTree(pts[m]) for m in members]
+    lo = np.array([pts[m].min(0) for m in members])
+    hi = np.array([pts[m].max(0) for m in members])
+    cand = []
+    for a in range(n_comp):
+        box_gap = np.linalg.norm(np.maximum(0, np.maximum(lo[a] - hi, lo - hi[a])), axis=1)
+        for b in np.flatnonzero(box_gap <= BRIDGE_SEARCH_M):
+            if b <= a:
+                continue
+            small, big = (a, b) if len(members[a]) <= len(members[b]) else (b, a)
+            gap, j = trees[big].query(pts[members[small]])
+            k = np.argmin(gap)
+            if gap[k] > BRIDGE_SEARCH_M:
+                continue
+            i1, i2 = members[small][k], members[big][j[k]]
+            v = (pts[i2] - pts[i1]) / max(gap[k], 1e-9)
+            align = [abs(e @ v) for e in (end_direction(pts, i1, members[small]),
+                                          end_direction(pts, i2, members[big])) if e is not None]
+            miss = 1 - np.mean(align) if align else 0.5
+            cand.append((gap[k] * (1 + BRIDGE_ANGLE_WEIGHT * miss), gap[k], i1, i2))
+    cand.sort()
+    root = np.arange(n_comp)
+
+    def find(a):
+        while root[a] != a:
+            root[a] = root[root[a]]
+            a = root[a]
+        return a
+
+    new_r, new_c, new_d = [], [], []
+    for _, gap, i1, i2 in cand:
+        a, b = find(labels[i1]), find(labels[i2])
+        if a != b:
+            root[a] = b
+            new_r.append(i1); new_c.append(i2); new_d.append(gap)
+    rows, cols, d = (np.concatenate([rows, new_r]).astype(int), np.concatenate([cols, new_c]).astype(int),
+                     np.concatenate([d, new_d]))
+    linked = len(new_r)
+    if len({find(c) for c in range(n_comp)}) > 1:  # isolated pieces: old rule for those
+        rows, cols, d, extra = bridge_components(pts, rows, cols, d)
+        linked += extra
+    return rows, cols, d, linked
+
+
+def bridge_components(pts, rows, cols, d):
+    """Connect every component to the tree, at its closest point.
+
+    The tree is the LARGEST component. (It used to be the one holding the lowest point; in
+    Tree_001 that was a 3-point speck under the trunk, so the whole tree and all crown fragments
+    were bridged to it, giving a "starburst" of long straight links. For trees whose lowest
+    point is on the trunk both rules pick the same component, so they are unaffected.)"""
+    n = len(pts)
+    g = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
+    n_comp, labels = connected_components(g, directed=False)
+    if n_comp == 1:
+        return rows, cols, d, 0
+    in_main = labels == np.bincount(labels).argmax()
+    main_idx, other_idx = np.where(in_main)[0], np.where(~in_main)[0]
+    gap, nearest = cKDTree(pts[in_main]).query(pts[~in_main])
+    new_r, new_c, new_d = [], [], []
+    for comp in np.unique(labels[other_idx]):
+        j = np.argmin(np.where(labels[other_idx] == comp, gap, np.inf))
+        new_r.append(other_idx[j]); new_c.append(main_idx[nearest[j]]); new_d.append(gap[j])
+    return (np.concatenate([rows, new_r]), np.concatenate([cols, new_c]),
+            np.concatenate([d, new_d]), len(new_r))
+
+
+def components_within(graph_coo, mask, n):
+    """Connected components of the graph restricted to edges whose both ends satisfy mask."""
+    keep = mask[graph_coo.row] & mask[graph_coo.col]
+    sub = coo_matrix((np.ones(keep.sum()), (graph_coo.row[keep], graph_coo.col[keep])), shape=(n, n))
+    return connected_components(sub, directed=False)[1]
+
+
+def trunk_base(pts, graph_coo):
+    """Largest connected patch of the lowest slice, minus points far outside the trunk ring."""
+    in_slice = pts[:, 2] < pts[:, 2].min() + BASE_SLICE_M
+    labels = components_within(graph_coo, in_slice, len(pts))
+    patch = np.bincount(labels[in_slice]).argmax()
+    base = np.where(in_slice & (labels == patch))[0]
+    centre = np.median(pts[base, :2], axis=0)
+    r = np.linalg.norm(pts[base, :2] - centre, axis=1)
+    return base[r <= BASE_RING_FACTOR * np.median(r)], int(in_slice.sum())
+
+
+def level_set_clusters(pts, graph, base, bin_m):
+    n = len(pts)
+    geo, pred, _ = dijkstra(graph, directed=False, indices=base, min_only=True,
+                            return_predecessors=True)
+    level = np.floor(geo / bin_m).astype(int)
+    g = graph.tocoo()
+    same = level[g.row] == level[g.col]
+    sub = coo_matrix((np.ones(same.sum()), (g.row[same], g.col[same])), shape=(n, n))
+    _, cluster = connected_components(sub, directed=False)
+    return cluster, level, geo, pred
+
+
+def merge_overlapping(pts, cluster, level, voxel_m):
+    """Union clusters of the same level whose extents overlap (d < spread_a + spread_b + voxel)."""
+    n_cl = cluster.max() + 1
+    counts = np.bincount(cluster, minlength=n_cl)
+    cen = np.zeros((n_cl, 3))
+    np.add.at(cen, cluster, pts)
+    cen /= counts[:, None]
+    spread = np.zeros(n_cl)
+    np.maximum.at(spread, cluster, np.linalg.norm(pts - cen[cluster], axis=1))
+    cl_level = np.zeros(n_cl, dtype=int)
+    cl_level[cluster] = level
+
+    root = np.arange(n_cl)
+
+    def find(a):
+        while root[a] != a:
+            root[a] = root[root[a]]
+            a = root[a]
+        return a
+
+    merged = 0
+    order = np.argsort(cl_level)
+    bounds = np.searchsorted(cl_level[order], np.unique(cl_level))
+    for cs in np.split(order, bounds[1:]):
+        if len(cs) < 2:
+            continue
+        d = np.linalg.norm(cen[cs][:, None] - cen[cs][None], axis=2)
+        lim = spread[cs][:, None] + spread[cs][None] + voxel_m
+        for i, j in zip(*np.where(np.triu(d < lim, 1))):
+            a, b = find(cs[i]), find(cs[j])
+            if a != b:
+                root[b] = a
+                merged += 1
+    reps = np.array([find(c) for c in range(n_cl)])
+    _, new_id = np.unique(reps, return_inverse=True)
+    return new_id[cluster], merged
+
+
+def cluster_parents(cluster, geo, pred):
+    """Walk each cluster's lowest point down its shortest path until another cluster."""
+    n_cl = cluster.max() + 1
+    first = np.full(n_cl, -1)
+    for i in np.argsort(geo):
+        if first[cluster[i]] < 0:
+            first[cluster[i]] = i
+    parent = np.full(n_cl, -1)
+    for c in range(n_cl):
+        i = first[c]
+        while i >= 0 and cluster[i] == c:
+            i = pred[i]
+        parent[c] = cluster[i] if i >= 0 else -1
+    return parent
+
+
+def smooth_positions(xyz, parent, iters):
+    """Laplacian smoothing over the tree; root and tips stay fixed."""
+    n = len(parent)
+    nbr_sum_idx = [[] for _ in range(n)]
+    for c, p in enumerate(parent):
+        if p >= 0:
+            nbr_sum_idx[c].append(p)
+            nbr_sum_idx[p].append(c)
+    movable = np.array([parent[c] >= 0 and len(nbr_sum_idx[c]) >= 2 for c in range(n)])
+    xyz = xyz.copy()
+    for _ in range(iters):
+        avg = np.array([xyz[nb].mean(0) if nb else xyz[i] for i, nb in enumerate(nbr_sum_idx)])
+        xyz[movable] += SMOOTH_LAMBDA * (avg[movable] - xyz[movable])
+    return xyz
+
+
+def fit_circle(xy):
+    """Algebraic (Kasa) circle fit; returns centre (2,), radius, rms residual."""
+    A = np.column_stack([xy, np.ones(len(xy))])
+    b = -(xy ** 2).sum(axis=1)
+    (D, E, F), *_ = np.linalg.lstsq(A, b, rcond=None)
+    centre = -0.5 * np.array([D, E])
+    r2 = centre @ centre - F
+    if r2 <= 0:
+        return centre, 0.0, np.inf
+    r = np.sqrt(r2)
+    res = np.linalg.norm(xy - centre, axis=1) - r
+    return centre, r, np.sqrt(np.mean(res ** 2))
+
+
+def estimate_radii(centroids, parent, cluster_full, ref_pts):
+    """Radius per cluster from the full-resolution points in the plane across the branch.
+
+    Drone photos mostly see the top of a limb, so a slice is often a half ring whose
+    centroid sits off-centre and whose median distance underestimates the radius.
+    Where the shell is resolved, a robust circle fit recovers the radius and the true
+    centre (the node is moved there); otherwise the median distance is used.
+    Returns radii, corrected centres, and which nodes used the circle fit.
+    """
+    radii = np.full(len(centroids), MIN_RADIUS_M)
+    centres = centroids.copy()
+    fitted = np.zeros(len(centroids), dtype=bool)
+    order = np.argsort(cluster_full)
+    bounds = np.searchsorted(cluster_full[order], np.arange(len(centroids) + 1))
+    for c in range(len(centroids)):
+        q = ref_pts[order[bounds[c]:bounds[c + 1]]]
+        if len(q) < 3:
+            continue
+        axis = centroids[c] - centroids[parent[c]] if parent[c] >= 0 else np.array([0, 0, 1.0])
+        norm = np.linalg.norm(axis)
+        axis = axis / norm if norm > 1e-9 else np.array([0, 0, 1.0])
+        u = np.cross(axis, [1.0, 0, 0] if abs(axis[0]) < 0.9 else [0, 1.0, 0])
+        u /= np.linalg.norm(u)
+        w = np.cross(axis, u)
+        v = q - centroids[c]
+        xy = np.column_stack([v @ u, v @ w])
+        r_med = max(np.median(np.linalg.norm(xy, axis=1)), MIN_RADIUS_M)
+        radii[c] = r_med
+        if len(q) < CIRCLE_MIN_POINTS or r_med < CIRCLE_MIN_RADIUS_M:
+            continue
+        centre, r, rms = fit_circle(xy)
+        if np.isfinite(rms):  # one robust pass: drop halo outliers, refit
+            res = np.abs(np.linalg.norm(xy - centre, axis=1) - r)
+            keep = res <= max(3 * np.median(res), 1e-4)
+            if keep.sum() >= CIRCLE_MIN_POINTS:
+                centre, r, rms = fit_circle(xy[keep])
+        plausible = (r_med <= r <= CIRCLE_MAX_GROWTH * r_med and rms <= CIRCLE_MAX_RMS * r
+                     and np.linalg.norm(centre) <= r)
+        if plausible:
+            radii[c] = r
+            centres[c] = centroids[c] + centre[0] * u + centre[1] * w
+            fitted[c] = True
+    return radii, centres, fitted
+
+
+def save_obj_polylines(path, xyz, parent):
+    with open(path, "w") as f:
+        for p in xyz:
+            f.write(f"v {p[0]:.4f} {p[1]:.4f} {p[2]:.4f}\n")
+        for c, p in enumerate(parent):
+            if p >= 0:
+                f.write(f"l {p + 1} {c + 1}\n")
+
+
+def plot(path, cloud_pts, xyz, parent, radius, base_pts):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.collections import LineCollection
+
+    child = np.where(parent >= 0)[0]
+    fig, axes = plt.subplots(1, 3, figsize=(22, 9), gridspec_kw={"width_ratios": [2, 2, 1.2]})
+    views = [((0, 2), "side X-Z", None), ((1, 2), "side Y-Z", None), ((0, 2), "trunk base X-Z", 1.2)]
+    for ax, ((a, b), title, zmax) in zip(axes, views):
+        cp = cloud_pts if zmax is None else cloud_pts[cloud_pts[:, 2] < zmax]
+        ax.scatter(cp[:, a], cp[:, b], s=0.05 if zmax is None else 0.3, c="0.75")
+        if zmax is not None:
+            ax.scatter(base_pts[:, a], base_pts[:, b], s=8, c="tab:orange", label="base sources")
+            ax.legend(loc="upper right")
+        sel = child if zmax is None else child[xyz[child, 2] < zmax]
+        segs = np.stack([xyz[parent[sel]][:, [a, b]], xyz[sel][:, [a, b]]], axis=1)
+        ax.add_collection(LineCollection(segs, colors="tab:blue", linewidths=0.4 + 60 * radius[sel]))
+        ax.scatter(xyz[parent < 0, a], xyz[parent < 0, b], s=60, c="tab:red", marker="x", zorder=5)
+        ax.set_aspect("equal")
+        ax.autoscale()
+        ax.set_title(f"{title}  (line width ~ radius, red x = root)")
+    fig.tight_layout()
+    fig.savefig(path, dpi=100)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("work_dir", type=Path)
+    ap.add_argument("--cloud", default="01_voxel40mm.ply", help="working cloud in the work dir")
+    ap.add_argument("--ref", default="01_clean.ply", help="full-resolution cloud for radii")
+    ap.add_argument("--voxel-m", type=float, default=0.04, help="spacing of the working cloud")
+    ap.add_argument("--smooth-iters", type=int, default=DEFAULT_SMOOTH_ITERS,
+                    help="Laplacian smoothing passes (0: off)")
+    ap.add_argument("--no-merge", action="store_true", help="keep overlapping same-level clusters")
+    ap.add_argument("--bridge", choices=["chain", "main"], default="chain",
+                    help="chain: pieces linked through each other (default); main: each straight to the tree")
+    ap.add_argument("--out", default="02_skeleton_raw", help="output file stem")
+    ap.add_argument("--plot", action="store_true")
+    args = ap.parse_args()
+
+    pts = load_points(args.work_dir / args.cloud)
+    ref = load_points(args.work_dir / args.ref)
+    n = len(pts)
+
+    rows, cols, d = knn_graph(pts, K_NEIGHBOURS, MAX_EDGE_FACTOR * args.voxel_m)
+    bridge = chain_components if args.bridge == "chain" else bridge_components
+    rows, cols, d, bridged = bridge(pts, rows, cols, d)
+    graph = coo_matrix((d, (rows, cols)), shape=(n, n)).tocsr()
+    graph = graph.maximum(graph.T)
+
+    base, base_slice_total = trunk_base(pts, graph.tocoo())
+    cluster, level, geo, pred = level_set_clusters(pts, graph, base, BIN_FACTOR * args.voxel_m)
+    n_before_merge = cluster.max() + 1
+    merged = 0
+    if not args.no_merge:
+        cluster, merged = merge_overlapping(pts, cluster, level, args.voxel_m)
+    parent = cluster_parents(cluster, geo, pred)
+
+    n_cl = cluster.max() + 1
+    counts = np.bincount(cluster, minlength=n_cl)
+    centroids = np.zeros((n_cl, 3))
+    np.add.at(centroids, cluster, pts)
+    centroids /= counts[:, None]
+    cl_level = np.zeros(n_cl, dtype=int)
+    np.maximum.at(cl_level, cluster, level)
+    # the root sits at the centre of the base patch, at ground height
+    root = int(np.where(parent < 0)[0][0])
+    centroids[root] = [*pts[base, :2].mean(0), pts[base, 2].min()]
+    # radii are measured before smoothing: smoothing moves nodes off their own points
+    _, nearest = cKDTree(pts).query(ref)  # each full-res point inherits its nearest working point's cluster
+    radii, centroids, fitted = estimate_radii(centroids, parent, cluster[nearest], ref)
+    if args.smooth_iters:
+        centroids = smooth_positions(centroids, parent, args.smooth_iters)
+
+    n_children = np.bincount(parent[parent >= 0], minlength=n_cl)
+    edge = np.linalg.norm(centroids[parent >= 0] - centroids[parent[parent >= 0]], axis=1)
+    stats = {
+        "working_points": n, "reference_points": len(ref), "bridge": args.bridge, "bridged_components": int(bridged),
+        "base_points": {"slice": base_slice_total, "used": int(len(base))},
+        "clusters_before_merge": int(n_before_merge), "merges": int(merged),
+        "smooth_iters": args.smooth_iters,
+        "nodes": int(n_cl), "roots": int((parent < 0).sum()),
+        "forks": int((n_children >= 2).sum()), "tips": int((n_children == 0).sum()),
+        "edge_m": {"median": round(float(np.median(edge)), 3), "max": round(float(edge.max()), 3)},
+        "circle_fitted_nodes": int(fitted.sum()),
+        "radius_m": {"root": round(float(radii[root]), 3), "median": round(float(np.median(radii)), 4),
+                     "max": round(float(radii.max()), 3)},
+    }
+    print(json.dumps(stats, indent=2))
+
+    nodes = [{"id": int(c), "xyz": centroids[c].round(4).tolist(), "radius": round(float(radii[c]), 4),
+              "parent": int(parent[c]), "level": int(cl_level[c]), "n_points": int(counts[c])}
+             for c in range(n_cl)]
+    out = {"source_cloud": args.cloud, "params": {
+        "k": K_NEIGHBOURS, "max_edge_m": MAX_EDGE_FACTOR * args.voxel_m,
+        "bin_m": BIN_FACTOR * args.voxel_m, "merge": not args.no_merge,
+        "smooth_iters": args.smooth_iters}, "stats": stats, "nodes": nodes}
+    (args.work_dir / f"{args.out}.json").write_text(json.dumps(out))
+    save_obj_polylines(args.work_dir / f"{args.out}.obj", centroids, parent)
+    if args.plot:
+        plot(args.work_dir / f"{args.out}.png", ref[::4], centroids, parent, radii, pts[base])
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,519 @@
+"""Phase 2 (steps 6-8): clean the raw skeleton, split it into branches, resample.
+
+Steps:
+  0. Remove false links: long segments with little cloud along them (gap bridges).
+     Remove "diamonds": branches running alongside another branch (close in
+     3D but far along the tree), and short stubs leaving the trunk near the ground.
+  1. Prune short tip stubs (halo noise), a few passes.
+  2. Split into branches: at each fork the child with the longest subtree
+     continues the parent branch; the others start new branches.
+     Depth: 0 trunk, 1 main limb, 2 secondary, 3+ shoots.
+  3. Radii per branch: re-estimate slices next to forks from their neighbours
+     (they span several limbs), Gaussian smoothing over arc length, best-fit
+     never-thickening taper (isotonic regression), capped at the parent's fork radius.
+  5. Trunk profile: the real trunk outline (24 directions per level, smoothed), up to the crotch.
+     If the trunk line runs systematically outside it, the line is snapped onto its centre.
+  4. Resample: keep forks and tips, drop in-between nodes closer than
+     clamp(3 x radius, min, max) to the last kept node.
+
+Usage:
+    python pipeline/02b_clean_skeleton.py work/<Tree_ID> [--plot]
+
+Reads 02_skeleton_raw.json, writes:
+    02_skeleton.json   nodes {id, xyz, radius, parent, branch_id},
+                       branches {id, parent, depth, length_m, nodes},
+                       trunk_profile {z, angles, centre, radius} (real trunk outline up to the crotch)
+    02_skeleton.obj    polylines, for CloudCompare
+    02_skeleton.png    side views coloured by branch depth (with --plot)
+"""
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import open3d as o3d
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import dijkstra
+from scipy.spatial import cKDTree
+
+MIN_STUB_M = 0.10        # tip branches shorter than this are removed
+STUB_PASSES = 2
+PARALLEL_NEAR_M = 0.05   # + node radius: "running alongside" distance in 3D
+PARALLEL_PATH_M = 0.20   # ... while at least this far apart along the tree
+PARALLEL_FRACTION = 0.5  # share of a branch's nodes running alongside -> duplicate
+BASAL_Z_M = 0.40         # main-limb branches forking off the trunk below this...
+BASAL_MAX_LEN_M = 0.50   # ...and shorter than this are basal stubs (debris, flare)
+BRIDGE_MIN_LEN_M = 0.12  # segments at least this long are checked against the cloud...
+BRIDGE_MIN_SUPPORT = 0.5  # ...and are false links (gap bridges through air) below this support...
+BRIDGE_TOL_M = 0.02      # (a sample is supported if a cloud point lies within radius + this)
+BRIDGE_MAX_SUBTREE_M = 0.6  # ...their subtree is removed if no longer than this (else kept, counted)
+TRUNK_LEVEL_M = 0.04     # trunk profile: one outline every this much height
+TRUNK_ANGLES = 24        # directions per outline
+TRUNK_GRID_M = 0.02      # 2D grid cell for splitting a level into connected pieces
+TRUNK_SPLIT_SHARE = 0.15  # a level with 2+ pieces holding this share of points each = crotch reached
+TRUNK_MIN_PIECE_SHARE = 0.05  # pieces smaller than this share of a level are noise, not trunk
+TRUNK_OUTER_PCT = 90     # outer surface = this percentile of distance from the centre (halo-robust)
+TRUNK_MAX_SPREAD = 1.4   # stop if a level spreads this much wider than the one below
+TRUNK_MAX_LOBE = 1.6     # cap each direction at this x the level's median radius
+TRUNK_SPREAD_FROM_LEVEL = 2  # the spread check starts at this level (base levels can be partial rings)
+SNAP_POKE_M = 0.05       # trunk node "sticks out" of the measured trunk by more than this...
+SNAP_MIN_NODES = 3       # ...and only if at least this many do (above the base): snap the trunk line
+SNAP_SKIP_BASE_M = 0.05  # the base node is ignored (the bottom ring can be partial)
+TRUNK_SMOOTH_Z_M = 0.06  # Gaussian smoothing of the outline over height...
+TRUNK_SMOOTH_ANGLE_BINS = 1.0  # ...and around the circle (in direction bins)
+TRUNK_MAX_Z_M = 2.0      # safety stop
+RADIUS_SIGMA_M = 0.08    # Gaussian smoothing of radius along each branch (arc length)
+FORK_EXCLUDE_FACTOR = 1.5  # slices within this x radius of a fork are re-estimated from neighbours
+MIN_RADIUS_M = 0.003
+SPACING_RADIUS_FACTOR = 3.0
+MIN_SPACING_M = 0.04
+MAX_SPACING_M = 0.20
+
+
+def children_of(parent):
+    ch = [[] for _ in parent]
+    for c, p in enumerate(parent):
+        if p >= 0:
+            ch[p].append(c)
+    return ch
+
+
+def edge_len(xyz, parent, c):
+    return np.linalg.norm(xyz[c] - xyz[parent[c]]) if parent[c] >= 0 else 0.0
+
+
+def topo_order(parent):
+    """Nodes ordered so every parent comes before its children."""
+    ch = children_of(parent)
+    order = [int(r) for r in np.where(parent < 0)[0]]
+    for i in order:
+        order.extend(ch[i])
+    return order
+
+
+def prune_stubs(xyz, parent, alive):
+    removed = 0
+    for _ in range(STUB_PASSES):
+        ch = children_of(np.where(alive, parent, -2))
+        ch = [[c for c in cs if alive[c]] for cs in ch]
+        for tip in np.where(alive)[0]:
+            if ch[tip]:
+                continue
+            # walk down to the fork, measuring the stub length
+            chain, length, i = [tip], 0.0, tip
+            while parent[i] >= 0 and len(ch[parent[i]]) == 1:
+                length += edge_len(xyz, parent, i)
+                i = parent[i]
+                chain.append(i)
+            if parent[i] < 0:
+                continue  # never remove the trunk
+            length += edge_len(xyz, parent, i)
+            if length < MIN_STUB_M:
+                alive[chain] = False
+                removed += len(chain)
+    return removed
+
+
+def subtree(ch, root):
+    out = [root]
+    for i in out:
+        out.extend(ch[i])
+    return out
+
+
+def path_lengths_from(xyz, parent, src, limit):
+    c = np.where(parent >= 0)[0]
+    w = np.linalg.norm(xyz[c] - xyz[parent[c]], axis=1)
+    g = coo_matrix((w, (c, parent[c])), shape=(len(parent),) * 2)
+    return dijkstra(g, directed=False, indices=src, limit=limit)
+
+
+def remove_parallel(xyz, radius, parent, alive):
+    """Diamonds: delete branches that run alongside another branch (close in 3D,
+    far along the tree), shortest first. Children of a deleted branch are
+    re-attached to the nearest surviving node outside their own subtree."""
+    _, branches = split_branches(xyz, parent)
+    kd = cKDTree(xyz)
+    deleted = np.zeros(len(parent), dtype=bool)
+    n_branches = 0
+    for b in sorted(branches[1:], key=lambda b: len(b["nodes"])):
+        own = [i for i in b["nodes"][1:] if not deleted[i]]
+        if len(own) < 2:
+            continue
+        dist = path_lengths_from(xyz, parent, own, PARALLEL_PATH_M * 1.01)
+        alongside = 0
+        for row, i in enumerate(own):
+            near = [j for j in kd.query_ball_point(xyz[i], PARALLEL_NEAR_M + radius[i])
+                    if not deleted[j] and dist[row, j] > PARALLEL_PATH_M]
+            alongside += bool(near)
+        if alongside / len(own) >= PARALLEL_FRACTION:
+            deleted[own] = True
+            n_branches += 1
+
+    ch = children_of(parent)
+    for c in range(len(parent)):
+        p = parent[c]
+        if deleted[c] or p < 0 or not deleted[p]:
+            continue
+        banned = np.zeros(len(parent), dtype=bool)
+        banned[subtree(ch, c)] = True
+        ok = np.where(~deleted & ~banned)[0]
+        parent[c] = ok[np.argmin(np.linalg.norm(xyz[ok] - xyz[c], axis=1))]
+    alive &= ~deleted
+    return n_branches, int(deleted.sum())
+
+
+def remove_bridges(xyz, radius, parent, alive, ref_kd):
+    """Long straight segments with little cloud along them are links drawn across gaps
+    through empty air. Remove them with their (small) subtree."""
+    ch = children_of(parent)
+    removed, kept_big = 0, 0
+    for c in np.where(parent >= 0)[0]:
+        if not alive[c]:
+            continue
+        a, b = xyz[parent[c]], xyz[c]
+        length = np.linalg.norm(b - a)
+        if length < BRIDGE_MIN_LEN_M:
+            continue
+        t = np.linspace(0, 1, max(2, int(length / 0.02) + 1))[:, None]
+        hits = ref_kd.query_ball_point(a * (1 - t) + b * t, max(radius[c], 0.005) + BRIDGE_TOL_M)
+        if np.mean([len(h) > 0 for h in hits]) >= BRIDGE_MIN_SUPPORT:
+            continue
+        sub = subtree(ch, c)
+        sub_len = length + sum(edge_len(xyz, parent, i) for i in sub[1:])
+        if sub_len <= BRIDGE_MAX_SUBTREE_M:
+            alive[sub] = False
+            removed += 1
+        else:
+            kept_big += 1
+    return removed, kept_big
+
+
+def trunk_profile(xyz, ref_pts, branches):
+    """The real trunk outline, up to where it splits into limbs.
+
+    Our circles can't follow the trunk: it's wider than the skeleton radius, not round,
+    and widens upward into the crotch. Per level (every TRUNK_LEVEL_M) take the connected
+    piece of points around the trunk axis (ground debris and other limbs drop out) and
+    measure its outer surface in TRUNK_ANGLES directions from the piece's centre
+    (TRUNK_OUTER_PCT percentile of the distance, robust to halo). Stop when the level
+    splits into separate limbs or the piece suddenly spreads (a limb leaving sideways).
+    Centres and radii are smoothed over height and angle; the mesher lofts them."""
+    from scipy import ndimage
+    from scipy.ndimage import gaussian_filter1d
+
+    trunk = xyz[branches[0]["nodes"]]
+    z0 = trunk[0, 2]
+    angles = np.linspace(0, 2 * np.pi, TRUNK_ANGLES, endpoint=False)
+    levels, centres, radii = [], [], []
+    prev_extent = None
+    z = z0 + TRUNK_LEVEL_M / 2
+    while z < z0 + TRUNK_MAX_Z_M:
+        q = ref_pts[np.abs(ref_pts[:, 2] - z) < TRUNK_LEVEL_M]
+        if len(q) < 30:
+            break
+        axis_xy = np.array([np.interp(z, trunk[:, 2], trunk[:, j]) for j in range(2)])
+        cell = np.floor((q[:, :2] - q[:, :2].min(0)) / TRUNK_GRID_M).astype(int)
+        grid = np.zeros(cell.max(0) + 1, dtype=bool)
+        grid[cell[:, 0], cell[:, 1]] = True
+        labels, n = ndimage.label(grid, structure=np.ones((3, 3)))
+        lab = labels[cell[:, 0], cell[:, 1]]
+        counts = np.bincount(lab, minlength=n + 1)
+        if levels and sum(counts[1:] >= TRUNK_SPLIT_SHARE * len(q)) >= 2:
+            break  # split into limbs
+        # the trunk is a hollow ring around the axis: among the substantial pieces (stray
+        # points inside the ring are not), take the one whose centre is nearest the axis
+        real = [k for k in range(1, n + 1) if counts[k] >= TRUNK_MIN_PIECE_SHARE * len(q)] or \
+            [int(np.argmax(counts[1:])) + 1]
+        best = min(real, key=lambda k: np.linalg.norm(q[lab == k, :2].mean(0) - axis_xy))
+        piece = q[lab == best, :2]
+        c = piece.mean(0)
+        v = piece - c
+        extent = np.percentile(np.linalg.norm(v, axis=1), TRUNK_OUTER_PCT)
+        # a limb leaving sideways, not trunk. Not checked on the first levels: the very base
+        # can be a thin partial ring (trunk cut off at ground level, e.g. Tree_006: 113 -> 187 mm)
+        if prev_extent is not None and len(levels) >= TRUNK_SPREAD_FROM_LEVEL and \
+                extent > TRUNK_MAX_SPREAD * prev_extent:
+            break
+        ang = np.arctan2(v[:, 1], v[:, 0]) % (2 * np.pi)
+        dist = np.linalg.norm(v, axis=1)
+        bins = np.floor(ang / (2 * np.pi) * TRUNK_ANGLES).astype(int) % TRUNK_ANGLES
+        r = np.full(TRUNK_ANGLES, np.nan)
+        for k in range(TRUNK_ANGLES):
+            if (bins == k).sum() >= 3:
+                r[k] = np.percentile(dist[bins == k], TRUNK_OUTER_PCT)
+        if np.isnan(r).all():
+            break
+        r = np.minimum(r, TRUNK_MAX_LOBE * np.nanmedian(r))  # a limb leaving sideways isn't trunk
+        ok = ~np.isnan(r)  # fill unseen directions around the circle
+        r = np.interp(angles, np.concatenate([angles[ok] - 2 * np.pi, angles[ok], angles[ok] + 2 * np.pi]),
+                      np.tile(r[ok], 3))
+        levels.append(z)
+        centres.append(c)
+        radii.append(r)
+        prev_extent = extent
+        z += TRUNK_LEVEL_M
+    if len(levels) < 3:
+        return None
+    sigma = TRUNK_SMOOTH_Z_M / TRUNK_LEVEL_M
+    centres = gaussian_filter1d(np.array(centres), sigma, axis=0, mode="nearest")
+    radii = gaussian_filter1d(np.array(radii), sigma, axis=0, mode="nearest")
+    radii = gaussian_filter1d(radii, TRUNK_SMOOTH_ANGLE_BINS, axis=1, mode="wrap")
+    levels[0] = z0  # flat bottom at ground level
+    return {"z": np.round(levels, 4).tolist(), "angles": TRUNK_ANGLES,
+            "centre": centres.round(4).tolist(), "radius": radii.round(4).tolist()}
+
+
+def snap_trunk_to_profile(xyz, radius, branches, profile):
+    """Move the trunk line onto the measured trunk's centre line, but only when it is off
+    systematically (Tree_006: 4 nodes 13-20 cm off, sticking out 6-13 cm, giving a fat,
+    bulging trunk). Good trees have at most one such node, so they are left as they are."""
+    if not profile:
+        return xyz, 0
+    z = np.array(profile["z"]); C = np.array(profile["centre"]); R = np.array(profile["radius"])
+    na = profile["angles"]
+    trunk_nodes = [i for i in branches[0]["nodes"] if z[0] + SNAP_SKIP_BASE_M < xyz[i, 2] <= z[-1]]
+    poking = []
+    for i in trunk_nodes:
+        lvl = int(np.clip(np.searchsorted(z, xyz[i, 2]), 0, len(z) - 1))
+        off = xyz[i, :2] - C[lvl]
+        k = int(round((np.arctan2(off[1], off[0]) % (2 * np.pi)) / (2 * np.pi) * na)) % na
+        if np.linalg.norm(off) + radius[i] - R[lvl][k] > SNAP_POKE_M:
+            poking.append(i)
+    if len(poking) < SNAP_MIN_NODES:
+        return xyz, 0
+    xyz = xyz.copy()
+    for i in trunk_nodes:
+        xyz[i, :2] = [np.interp(xyz[i, 2], z, C[:, j]) for j in range(2)]
+    return xyz, len(trunk_nodes)
+
+
+def remove_basal(xyz, parent, alive):
+    """Short limbs leaving the trunk near the ground: debris or flare, not real shoots."""
+    _, branches = split_branches(xyz, parent)
+    ch = children_of(parent)
+    removed = 0
+    for b in branches:
+        if b["depth"] != 1 or xyz[b["nodes"][0], 2] > BASAL_Z_M + xyz[:, 2].min():
+            continue
+        nodes = subtree(ch, b["nodes"][1])
+        if np.linalg.norm(np.diff(xyz[[b["nodes"][0]] + b["nodes"][1:]], axis=0), axis=1).sum() < BASAL_MAX_LEN_M:
+            alive[nodes] = False
+            removed += 1
+    return removed
+
+
+def compact(xyz, radius, parent, alive):
+    keep = np.where(alive)[0]
+    remap = -np.ones(len(parent), dtype=int)
+    remap[keep] = np.arange(len(keep))
+    new_parent = np.array([remap[parent[k]] if parent[k] >= 0 else -1 for k in keep])
+    return xyz[keep], radius[keep], new_parent
+
+
+def split_branches(xyz, parent):
+    n = len(parent)
+    ch = children_of(parent)
+    order = topo_order(parent)
+    sub_len = np.zeros(n)
+    for c in reversed(order):
+        if parent[c] >= 0:
+            sub_len[parent[c]] += sub_len[c] + edge_len(xyz, parent, c)
+
+    branch_of = -np.ones(n, dtype=int)
+    branches = []  # dicts: parent, depth, nodes
+    for c in order:
+        p = parent[c]
+        continues = p >= 0 and max(ch[p], key=lambda k: sub_len[k]) == c
+        if continues:
+            b = branch_of[p]
+        else:
+            pb = branch_of[p] if p >= 0 else -1
+            b = len(branches)
+            branches.append({"parent": int(pb), "depth": 0 if pb < 0 else branches[pb]["depth"] + 1,
+                             "nodes": [int(p)] if p >= 0 else []})  # fork node shared with parent
+        branch_of[c] = b
+        branches[b]["nodes"].append(int(c))
+    return branch_of, branches
+
+
+def isotonic_non_increasing(y, w):
+    """Weighted pool-adjacent-violators fit of a non-increasing sequence."""
+    blocks = []  # [mean, weight, count]
+    for v, wt in zip(y, w):
+        blocks.append([v, wt, 1])
+        while len(blocks) > 1 and blocks[-2][0] < blocks[-1][0]:
+            m2, w2, c2 = blocks.pop()
+            m1, w1, c1 = blocks.pop()
+            blocks.append([(m1 * w1 + m2 * w2) / (w1 + w2), w1 + w2, c1 + c2])
+    return np.concatenate([[m] * c for m, _, c in blocks])
+
+
+def clean_radii(xyz, radius, parent, branches):
+    """Per branch, base to tip: drop fork slices (they span several limbs), smooth over
+    arc length, fit the closest never-thickening taper, cap at the parent's fork radius."""
+    r = radius.copy()
+    ch = children_of(parent)
+    fork = np.array([len(c) >= 2 for c in ch])
+    for b in branches:  # created parent-first, so the parent's fork radius is final
+        nodes = b["nodes"]
+        own = nodes[1:] if b["parent"] >= 0 else nodes
+        if not own:
+            continue
+        pts = xyz[nodes]
+        arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+        arc = arc[1:] if b["parent"] >= 0 else arc
+        vals = radius[own]
+
+        # slices at or right next to a fork measure several limbs at once
+        fork_arc = arc[fork[own]]
+        if b["parent"] >= 0:
+            fork_arc = np.append(fork_arc, 0.0)
+        near_fork = np.zeros(len(own), dtype=bool)
+        for fa in fork_arc:
+            near_fork |= np.abs(arc - fa) <= np.maximum(vals, MIN_RADIUS_M) * FORK_EXCLUDE_FACTOR
+        good = ~near_fork
+        if good.sum() >= 2:
+            vals = np.interp(arc, arc[good], vals[good])
+        elif good.sum() == 1:
+            vals = np.full(len(own), vals[good][0])
+
+        # Gaussian smoothing over arc length, in log space (radius errors are multiplicative)
+        g = np.exp(-0.5 * ((arc[:, None] - arc[None, :]) / RADIUS_SIGMA_M) ** 2)
+        smooth = np.exp((g @ np.log(np.maximum(vals, MIN_RADIUS_M))) / g.sum(axis=1))
+
+        taper = isotonic_non_increasing(smooth, np.ones(len(smooth)))
+        cap = r[nodes[0]] if b["parent"] >= 0 else np.inf
+        r[own] = np.clip(taper, MIN_RADIUS_M, cap)
+    return r
+
+
+def resample(xyz, radius, parent, branches):
+    keep = np.zeros(len(parent), dtype=bool)
+    ch = children_of(parent)
+    for b in branches:
+        nodes = b["nodes"]
+        keep[nodes[0]] = keep[nodes[-1]] = True
+        last = nodes[0]
+        for i in nodes[1:-1]:
+            spacing = np.clip(SPACING_RADIUS_FACTOR * radius[i], MIN_SPACING_M, MAX_SPACING_M)
+            if len(ch[i]) != 1 or np.linalg.norm(xyz[i] - xyz[last]) >= spacing:
+                keep[i] = True
+                last = i
+    # re-link kept nodes to their nearest kept ancestor
+    new_parent = parent.copy()
+    for c in topo_order(parent):
+        p = parent[c]
+        while p >= 0 and not keep[p]:
+            p = parent[p]
+        new_parent[c] = p
+    return keep, new_parent
+
+
+def plot(path, cloud_pts, xyz, parent, radius, depth_of_node):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.collections import LineCollection
+
+    colours = ["#5b3a1e", "#d1495b", "#2e86ab", "#3bb273", "#edae49", "#8e6c8a"]
+    child = np.where(parent >= 0)[0]
+    fig, axes = plt.subplots(1, 2, figsize=(16, 9))
+    for ax, (a, b), title in zip(axes, [(0, 2), (1, 2)], ["side X-Z", "side Y-Z"]):
+        ax.scatter(cloud_pts[:, a], cloud_pts[:, b], s=0.05, c="0.8")
+        segs = np.stack([xyz[parent[child]][:, [a, b]], xyz[child][:, [a, b]]], axis=1)
+        cols = [colours[min(depth_of_node[c], len(colours) - 1)] for c in child]
+        ax.add_collection(LineCollection(segs, colors=cols, linewidths=0.4 + 60 * radius[child]))
+        ax.set_aspect("equal")
+        ax.autoscale()
+        ax.set_title(f"{title}  (colour = depth: brown trunk, red limb, blue, green, ...)")
+    fig.tight_layout()
+    fig.savefig(path, dpi=110)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("work_dir", type=Path)
+    ap.add_argument("--ref", default="01_clean.ply", help="full-resolution cloud (bridge check, plot)")
+    ap.add_argument("--plot", action="store_true")
+    args = ap.parse_args()
+
+    raw = json.loads((args.work_dir / "02_skeleton_raw.json").read_text())
+    nodes = raw["nodes"]
+    xyz = np.array([n["xyz"] for n in nodes])
+    radius = np.array([n["radius"] for n in nodes])
+    parent = np.array([n["parent"] for n in nodes])
+    n_raw = len(parent)
+
+    ref_kd = cKDTree(np.asarray(o3d.io.read_point_cloud(str(args.work_dir / args.ref)).points))
+    alive = np.ones(n_raw, dtype=bool)
+    bridges_removed, bridges_kept = remove_bridges(xyz, radius, parent, alive, ref_kd)
+    xyz, radius, parent = compact(xyz, radius, parent, alive)
+    alive = np.ones(len(parent), dtype=bool)
+    parallel_branches, parallel_nodes = remove_parallel(xyz, radius, parent, alive)
+    xyz, radius, parent = compact(xyz, radius, parent, alive)
+    alive = np.ones(len(parent), dtype=bool)
+    basal = remove_basal(xyz, parent, alive)
+    xyz, radius, parent = compact(xyz, radius, parent, alive)
+    alive = np.ones(len(parent), dtype=bool)
+    stub_nodes = prune_stubs(xyz, parent, alive)
+    xyz, radius, parent = compact(xyz, radius, parent, alive)
+
+    _, branches = split_branches(xyz, parent)
+    radius = clean_radii(xyz, radius, parent, branches)
+
+    keep, parent = resample(xyz, radius, parent, branches)
+    xyz, radius, parent = compact(xyz, radius, parent, keep)
+    branch_of, branches = split_branches(xyz, parent)  # re-split on the resampled graph
+    trunk = trunk_profile(xyz, ref_kd.data, branches)
+    xyz, trunk_snapped = snap_trunk_to_profile(xyz, radius, branches, trunk)
+
+    order = topo_order(parent)
+    depth_of_node = np.array([branches[b]["depth"] for b in branch_of])
+    for b in branches:
+        pts = xyz[b["nodes"]]
+        b["length_m"] = round(float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum()), 3)
+    edges = np.array([edge_len(xyz, parent, c) for c in range(len(parent)) if parent[c] >= 0])
+
+    stats = {
+        "raw_nodes": n_raw, "bridges": {"removed": bridges_removed, "kept_big_subtree": bridges_kept},
+        "parallel_removed": {"branches": parallel_branches, "nodes": parallel_nodes},
+        "basal_stubs_removed": basal, "stub_nodes_removed": int(stub_nodes), "nodes": len(parent),
+        "edges": int(len(edges)), "roots": int((parent < 0).sum()), "branches": len(branches),
+        "branches_per_depth": {int(d): int(c) for d, c in zip(*np.unique(
+            [b["depth"] for b in branches], return_counts=True))},
+        "edge_m": {"median": round(float(np.median(edges)), 3), "max": round(float(edges.max()), 3)},
+        "radius_m": {"trunk_base": round(float(radius[order[0]]), 3),
+                     "median": round(float(np.median(radius)), 4), "max": round(float(radius.max()), 3)},
+        **({"trunk_line_snapped_nodes": trunk_snapped} if trunk_snapped else {}),
+        "trunk_profile": {"levels": len(trunk["z"]) if trunk else 0,
+                          "top_z_m": trunk["z"][-1] if trunk else None,
+                          "mean_radius_m": round(float(np.mean(trunk["radius"])), 3) if trunk else None},
+        "est_triangles": {f"subdiv_{lvl}": int(8 * len(edges) * 4 ** lvl) for lvl in range(3)},
+    }
+    print(json.dumps(stats, indent=2))
+
+    out = {
+        "source": "02_skeleton_raw.json",
+        "params": {"min_stub_m": MIN_STUB_M, "radius_sigma_m": RADIUS_SIGMA_M, "fork_exclude_factor": FORK_EXCLUDE_FACTOR,
+                   "spacing": [SPACING_RADIUS_FACTOR, MIN_SPACING_M, MAX_SPACING_M]},
+        "stats": stats,
+        "nodes": [{"id": int(i), "xyz": xyz[i].round(4).tolist(), "radius": round(float(radius[i]), 4),
+                   "parent": int(parent[i]), "branch_id": int(branch_of[i])} for i in range(len(parent))],
+        "branches": [{"id": i, **b} for i, b in enumerate(branches)],
+        "trunk_profile": trunk,
+    }
+    (args.work_dir / "02_skeleton.json").write_text(json.dumps(out))
+    with open(args.work_dir / "02_skeleton.obj", "w") as f:
+        for p in xyz:
+            f.write(f"v {p[0]:.4f} {p[1]:.4f} {p[2]:.4f}\n")
+        for c, p in enumerate(parent):
+            if p >= 0:
+                f.write(f"l {p + 1} {c + 1}\n")
+    if args.plot:
+        ref = np.asarray(o3d.io.read_point_cloud(str(args.work_dir / args.ref)).points)[::4]
+        plot(args.work_dir / "02_skeleton.png", ref, xyz, parent, radius, depth_of_node)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Phases 1-3 + validation for each tree: pipeline/run_all.sh <Tree_ID> [...]
+#   given trees by id (Tree_001), Stage 0 trees by id (MIR2_T013); folders: pipeline/pipeline_paths.py
+# For a whole plot use pipeline/run_plot.sh <PLOT> (Stage 0, these phases, packaging, exports, checks).
+# DEBUG=1: also write the debug output (skeleton PNGs, 03_tree.blend, preview renders; ~5 MB per tree)
+# PY: Python to use (default: python from the active environment)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+PY=${PY:-python}
+PLOT_FLAG=(); DEBUG_FLAG=()
+if [[ ${DEBUG:-0} == 1 ]]; then PLOT_FLAG=(--plot); DEBUG_FLAG=(--debug); fi
+for T in "$@"; do
+  SRC=$($PY pipeline/pipeline_paths.py source "$T")
+  W=$($PY pipeline/pipeline_paths.py dir "$T")
+  echo "=== $T"
+  $PY pipeline/01_prepare.py "$SRC" "$W" > /dev/null
+  $PY pipeline/02_skeleton.py "$W" "${PLOT_FLAG[@]}" > /dev/null
+  $PY pipeline/02b_clean_skeleton.py "$W" "${PLOT_FLAG[@]}" | tr -d '\n ' | grep -oE '"(branches|trunk_profile)":(\{[^}]*\}|[0-9]+)' | tr '\n' ' '; echo
+  $PY pipeline/validate_trees.py "$T" | tail -1
+  blender -b --factory-startup --python pipeline/03_mesh_blender.py -- "$W" "${DEBUG_FLAG[@]}" 2>&1 \
+    | grep -oE '"(triangles|wood_parts|boundary_edges|trunk_levels)": [0-9]+|Traceback.*|Error:.*' | tr '\n' ' '; echo
+done
