@@ -73,7 +73,8 @@ MIN_HAG_M = 0.20         # kept points: above this over the ground (drops soil a
 VOXEL_M = 0.05           # object analysis runs on voxel centroids
 LINK_M = 0.12            # voxels closer than this are the same piece
 TRUNK_SLAB_M = (0.3, 0.8)  # trunk seeds are looked for in this HAG band
-TRUNK_MAX_WIDTH_M = 0.6  # MIR1 trunks 0.16-0.46 m; people and posts-with-walls are wider
+TRUNK_MAX_WIDTH_M = 0.6  # trunks MIR1 0.16-0.50 m, MIR2 up to ~0.6 m (configs/MIR3.json: 0.9, old trees
+                         # up to 0.73 m); people and posts-with-walls are wider
 SEED_MIN_VOXELS = 10
 SEED_MERGE_M = 0.5       # seeds closer than this are one trunk
 FLOAT_MIN_HAG_M = 0.5    # a piece is "floating" (crown part) if it starts above this
@@ -81,14 +82,17 @@ ATTACH_GAP_M = 0.6       # floating pieces join the nearest group within this ga
 SHAPE_K = 16             # neighbours for the line/surface test (~15 cm at 5 cm voxels)
 LINEAR_MIN = 0.7         # voxel is line-like if (l1 - l2) / l1 above this
 PLANAR_MIN = 0.5         # voxel is surface-like if (l2 - l3) / l1 above this
-TREE_MIN_HEIGHT_M = 1.5  # MIR1: trees 2.0-4.0 m; stumps and stakes below
+TREE_MIN_HEIGHT_M = 1.5  # trees MIR1 2.5-4.4 m, MIR3 2.3-6.2 m, stumps and stakes below; MIR2's young
+                         # trees go down to 1.51 m and some objects rejected at 1.43-1.48 m may be young trees
 TREE_MIN_BRANCHY = -0.12  # crown line-like minus surface-like share; trees >= -0.05 (MIR3 old
-                          # trees; MIR1 >= +0.25), people, bushes, hedges, cars, roofs <= -0.18
+                          # trees; MIR1 >= +0.25), people, bushes, hedges, cars, roofs <= -0.18.
+                          # MIR2 has no gap: trees down to -0.118, rejected objects from -0.121
 CROWN_FROM_HAG_M = 1.0   # crown = the part above this
-TREE_MIN_CROWN_M = 1.0   # MIR1: crowns 1.9-3.4 m across; a leaning pole 0.39 m
+TREE_MIN_CROWN_M = 1.0   # crowns MIR1 1.9-3.4 m, MIR3 from 1.4 m, MIR2 young trees down to 1.0 m; a leaning pole 0.39 m
 TREE_MIN_ROUNDNESS = 0.15  # crown seen from above, short / long axis (sqrt of PCA eigenvalues): trees
-                         # >= 0.30 (MIR1, MIR3); MIR2 a pole with a wire 0.04, a stake 0.07
-TREE_MAX_BASE_M = 2.0    # base (BASE_SLAB_M) at most this across; MIR3 trees <= 1.3 m, a fence 13.5 m
+                         # >= 0.20 (MIR2; MIR1 >= 0.63, MIR3 >= 0.34); wires and stakes 0.03-0.14
+TREE_MAX_BASE_M = 2.0    # base (BASE_SLAB_M) at most this across; trees <= 1.44 m (MIR2), narrowest
+                         # rejected base 2.32 m, a fence 13.5 m
 ID_MATCH_M = 0.5         # tree_ids.json: same tree if its trunk is this close to a known one
 REJECTED_MIN_POINTS = 20000  # rejected objects this big are also written out, for checking
 BRANCHY_MIN_VOXELS = 30  # smaller floating pieces are too small to judge and attach freely

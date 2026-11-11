@@ -15,6 +15,7 @@ plot.laz ──► 0 Extract ──► 1 Clean ──► 2 Skeleton ──► 3 
 ```
 pipeline/   stages 0–5, validation and the run scripts (run_plot.sh, run_all.sh)
 unity/      stage 6: orchard scene data for Unity, bark import, copying trees to a Quest
+metrics/    stage 7 across trees: per-plot tables, twin check, allometry, figures
 tools/      development checks: regression, extraction recall, renders, comparison scenes
 configs/    per-plot settings (only values that differ from the defaults)
 reviews/    visual verdicts per plot, which override the validator
@@ -77,6 +78,7 @@ Single trees: `pipeline/run_all.sh MIR3_T012 Tree_002`.
 | 4 Validate | `validate_trees.py` | Verdict per tree: **usable**, **borderline**, **young** (too small, kept as scenery) or **reject** (too many gaps). Review files in `reviews/` override it. |
 | 5 Package | `04_package.py`, `make_lods.py`, `05_export_clouds.py` | `tree.glb`, `branches.json`, `colliders.json`, `tree_info.json` per tree and a manifest for the simulator's runtime loader; lighter versions for scenery; recoloured point clouds for sharing. |
 | 6 Orchard | `unity/unity_environment.py`, `unity/ground_ortho.py`, `unity/make_ambience.py` | Unity scene per plot: terrain, ground photo from the scan, grass, light presets, sound, trees at their real positions. |
+| 7 Structure | `06_qsm.py`, `metrics/collect.py`, `metrics/analyze.py`, `tools/render_order.py` | Branch order per skeleton node (crotch = first major fork, scaffolds = limbs leaving the crotch zone with ≥ 10% of the branch length), cylinder table and one row of metrics per tree (height, crown, TCSA, scaffolds, length and volume per order). Collected per plot and analysed in `work/metrics/`. Run by `run_all.sh`; details in `metrics/README.md`. |
 
 ## Outputs
 
@@ -85,6 +87,7 @@ Single trees: `pipeline/run_all.sh MIR3_T012 Tree_002`.
 | `work/<PLOT>/trees/<Tree_ID>/` | every intermediate file of one tree (layout in `pipeline/pipeline_paths.py`) |
 | `packages/<PLOT>/TreePackages/` | what the simulator's runtime loader reads |
 | `exports/<PLOT>/` | recoloured point clouds with their own README |
+| `work/metrics/` | metrics of all trees (`qsm_all.csv`), summary tables and figures |
 
 None of these are tracked by git.
 
@@ -96,6 +99,6 @@ None of these are tracked by git.
 ## Known limitations
 
 - Twigs the drone missed stay missing; trees with too many gaps are rejected, not repaired.
-- Radii and branch lengths are not yet checked against field measurements (QSM-like, not a validated QSM).
+- Radii and branch lengths are not yet checked against field measurements or another QSM (TreeQSM comparison pending). Lengths are lower bounds; thin-branch radii come out too thick (blur).
 - Thresholds were tuned on one species, against one reviewer's labels.
 - The simulator's cutting tool still splits by mesh pieces, so it over-cuts thick fused wood until it uses the branch data.

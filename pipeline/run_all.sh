@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Phases 1-3 + validation for each tree: pipeline/run_all.sh <Tree_ID> [...]
+# Phases 1-3 + validation + branch order (06_qsm) for each tree: pipeline/run_all.sh <Tree_ID> [...]
 #   given trees by id (Tree_001), Stage 0 trees by id (MIR2_T013); folders: pipeline/pipeline_paths.py
 # For a whole plot use pipeline/run_plot.sh <PLOT> (Stage 0, these phases, packaging, exports, checks).
 # DEBUG=1: also write the debug output (skeleton PNGs, 03_tree.blend, preview renders; ~5 MB per tree)
@@ -17,6 +17,7 @@ for T in "$@"; do
   $PY pipeline/02_skeleton.py "$W" "${PLOT_FLAG[@]}" > /dev/null
   $PY pipeline/02b_clean_skeleton.py "$W" "${PLOT_FLAG[@]}" | tr -d '\n ' | grep -oE '"(branches|trunk_profile)":(\{[^}]*\}|[0-9]+)' | tr '\n' ' '; echo
   $PY pipeline/validate_trees.py "$T" | tail -1
+  $PY pipeline/06_qsm.py "$W" "${PLOT_FLAG[@]}" | grep -oE '"n_scaffolds": [0-9]+'
   blender -b --factory-startup --python pipeline/03_mesh_blender.py -- "$W" "${DEBUG_FLAG[@]}" 2>&1 \
     | grep -oE '"(triangles|wood_parts|boundary_edges|trunk_levels)": [0-9]+|Traceback.*|Error:.*' | tr '\n' ' '; echo
 done
