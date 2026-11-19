@@ -315,6 +315,73 @@ def twig_profile(nodes, chain, min_r, voxel):
     return np.array([point(x) for x in s_all]), radii, collar
 
 
+def nurbs_curve(P, n=200):
+    """The curve Blender draws for an endpoint-clamped order-3 NURBS through control points P
+    (uniform knots, unit weights): a quadratic B-spline that passes through the ends but cuts the
+    corners at the interior points."""
+    P = np.asarray(P, float)
+    k = min(3, len(P)) - 1
+    if k < 1:
+        return P
+    m = len(P)
+    t = np.concatenate([[0.0] * (k + 1), np.linspace(0, 1, m - k + 1)[1:-1], [1.0] * (k + 1)])
+    u = np.linspace(0, 1, n)
+    # de Boor via the Cox-de Boor basis (k <= 2, small): N[i] for each u
+    N = np.zeros((n, m))
+    for i in range(m):
+        N[:, i] = ((t[i] <= u) & (u < t[i + 1])).astype(float)
+    N[-1, :] = 0.0; N[-1, m - 1] = 1.0
+    for d in range(1, k + 1):
+        N2 = np.zeros_like(N)
+        for i in range(m):
+            a = (u - t[i]) / (t[i + d] - t[i]) * N[:, i] if t[i + d] > t[i] else 0.0
+            b = ((t[i + d + 1] - u) / (t[i + d + 1] - t[i + 1]) * N[:, i + 1]
+                 if i + 1 < m and t[i + d + 1] > t[i + 1] else 0.0)
+            N2[:, i] = a + b
+        N2[-1, :] = 0.0; N2[-1, m - 1] = 1.0
+        N = N2
+    return N @ P
+
+
+def attach_twigs_to_parent_tubes(chains, profiles, nodes, min_r):
+    """A twig that leaves a THIN parent (itself a tube) starts at its fork node, but the parent's
+    tube is a smooth curve that does not pass through that node (it cuts the corner, by up to
+    ~3 cm on sparse zigzag branches), so the twig could start outside it: a flying piece. Start
+    such twigs on the parent's drawn curve instead (the nearest point), so the tubes always
+    overlap. A twig that leaves THICK wood also starts one skeleton node further back, inside it.
+    Returns the number of twigs moved."""
+    owner, curves = {}, {}
+    for k, (c, pr) in enumerate(zip(chains, profiles)):
+        if pr is None:
+            continue
+        curves[k] = nurbs_curve(pr[0])
+        for n in c[1:]:
+            owner.setdefault(n, k)
+    moved = 0
+    by_id = {n["id"]: n for n in nodes}
+    for k, (c, pr) in enumerate(zip(chains, profiles)):
+        if pr is None:
+            continue
+        if nodes[c[0]]["radius"] >= min_r:
+            # starts in THICK wood at the last thick node: smoothing shrinks thin limb ends (~1-2 cm
+            # radius), which can leave that point outside; also start one node further back, inside
+            p = by_id[c[0]]["parent"]
+            if p >= 0:
+                pts, radii, collar = pr
+                profiles[k] = (np.vstack([by_id[p]["xyz"], pts]), np.concatenate([[radii[0]], radii]), collar)
+                moved += 1
+            continue
+        if c[0] not in owner or owner[c[0]] == k:
+            continue
+        C = curves[owner[c[0]]]
+        q = C[int(np.argmin(np.linalg.norm(C - pr[0][0], axis=1)))]
+        if np.linalg.norm(q - pr[0][0]) > 1e-4:
+            pts, radii, collar = pr
+            profiles[k] = (np.vstack([q, pts]), np.concatenate([[radii[0]], radii]), collar)
+            moved += 1
+    return moved
+
+
 def upsample_periodic(r, n):
     """Smooth periodic (Fourier) interpolation of a closed outline to n directions."""
     spec = np.fft.rfft(r)
@@ -429,7 +496,9 @@ def build_twig_tubes(profiles):
 
 def build_fused_object(nodes, branches, args, trunk_profile=None):
     chains = twig_chains(nodes, branches, args.fuse_min_radius)
-    profiles = [pr for pr in (twig_profile(nodes, c, args.fuse_min_radius, args.voxel) for c in chains) if pr]
+    profiles = [twig_profile(nodes, c, args.fuse_min_radius, args.voxel) for c in chains]
+    twigs_attached = attach_twigs_to_parent_tubes(chains, profiles, nodes, args.fuse_min_radius)
+    profiles = [pr for pr in profiles if pr]
     collars = [pr[2] for pr in profiles if pr[2] is not None]
     trunk = trunk_profile if args.trunk_envelope else None
     wood, n_thick = build_fused_wood(nodes, args.fuse_min_radius, args.voxel, args.fuse_smooth, collars, trunk)
@@ -472,7 +541,8 @@ def build_fused_object(nodes, branches, args, trunk_profile=None):
     me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
     return obj, {"fuse": {"thick_nodes": n_thick, "wood_tris_after_remesh": wood_raw_tris,
                           "wood_parts": wood_parts, "wood_specks_dropped": wood_specks, "wood_decimate_ratio": round(ratio, 3),
-                          "twig_chains": len(profiles), "collars": len(collars), "twig_tris": twig_tris,
+                          "twig_chains": len(profiles), "twigs_attached_to_parent_curve": twigs_attached,
+                          "collars": len(collars), "twig_tris": twig_tris,
                           "trunk_levels": len(trunk["z"]) if trunk else 0, "trunk_tris": trunk_tris,
                           "min_radius_m": args.fuse_min_radius, "voxel_m": args.voxel,
                           "smooth_iters": args.fuse_smooth,

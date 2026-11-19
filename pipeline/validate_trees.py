@@ -22,6 +22,15 @@ MIR3 trees on 29 Oct; labels in plan.md):
   bad, gaps        far_share >= 0.239 (MIR1 T02, T12; MIR3 T44, T62, ...)
   bad, too small   wood_m 6.0-11.9 (MIR3 T04 "not a tree", T01 "a young tree", MIR1 T05, T11)
 
+Mesh continuity (once the mesh exists: pipeline/check_mesh.py -> 03_mesh_check.json): a tree whose
+final mesh has flying pieces (parts more than 2 cm from the rest) over FLYING_BORDERLINE of its
+triangles is borderline. Nov 18, 6 test trees: 0-0.35% (tiny specks), so the gate only catches
+real breaks; to be calibrated on the whole run.
+
+Hanging wood (report only, does not change the verdict): share of the skeleton's wood in parts that
+hang more than HANG_DROP_M below the node they are attached to, i.e. limbs the skeleton reached from
+the crown through a scan gap (see hanging()). Nov 19: 83 of 286 trees over 5%, mostly MIR2/MIR3.
+
 Verdicts: usable, borderline (a person decides), young (connected but too small: young trees,
 no use for now but kept apart since they may get one, e.g. formation pruning; user, 1 Nov 2026)
 and reject (too gappy, or gappy and small).
@@ -56,6 +65,11 @@ FAR_REJECT = 0.22        # far_share: borderline <= 0.204 (MIR3_T31), bad >= 0.2
 FAR_BORDERLINE = 0.15    # passed <= 0.137
 WOOD_REJECT_M = 12.5     # wood_m: too small <= 11.9 (MIR3 T04, T01; MIR1_T05)
 WOOD_BORDERLINE_M = 16.0  # passed >= 20.5
+FLYING_BORDERLINE = 0.01  # share of mesh triangles in flying pieces above which a tree is borderline
+HANG_DROP_M = 0.5        # hanging wood: a part reaching more than this below the node it hangs from...
+HANG_MIN_SHARE = 0.03    # ...and holding at least this share of the skeleton's wood (twig droop is smaller)
+HANG_BELOW_SHARE = 0.5  # ...with at least this share of its wood below the attachment (it really hangs)
+HANG_SHORT_GAP_M = 0.3   # a hanging part whose lowest point is this close to other wood below: short gap
 
 
 def continuity(pts, far_gap):
@@ -82,11 +96,77 @@ def continuity(pts, far_gap):
             "far_fragments": int((per_frag > far_gap).sum())}
 
 
+def hanging(work):
+    """Hanging wood (report only, no verdict change): where the scan misses a stretch of a limb, stage 2
+    reaches the limb from the crown and builds it top-down, so it hangs below the node it is attached
+    to (MIR2_T134). Per tree, on 02_skeleton.json: the outermost parts that reach more than HANG_DROP_M
+    below their attachment, hold at least HANG_MIN_SHARE of the wood and have HANG_BELOW_SHARE of it
+    below the attachment ->
+      hanging_share     share of the skeleton's wood in those parts
+      hanging_parts     how many; hanging_max_drop_m the deepest
+      hanging_short_gap how many have their lowest point within HANG_SHORT_GAP_M of other wood below
+                        (candidates for a classic reconnection; longer gaps need completion)"""
+    skel = work / "02_skeleton.json"
+    if not skel.exists():
+        return {}
+    nodes = json.loads(skel.read_text())["nodes"]
+    xyz = np.array([n["xyz"] for n in nodes]); par = np.array([n["parent"] for n in nodes])
+    kids = [[] for _ in nodes]
+    for c, p in enumerate(par):
+        if p >= 0:
+            kids[p].append(c)
+    root = int(np.where(par < 0)[0][0]); order, stack = [], [root]
+    while stack:
+        n = stack.pop(); order.append(n); stack.extend(kids[n])
+    low = xyz[:, 2].copy(); lowid = np.arange(len(nodes)); ln = np.zeros(len(nodes))
+    for n in reversed(order):
+        for c in kids[n]:
+            if low[c] < low[n]:
+                low[n], lowid[n] = low[c], lowid[c]
+            ln[n] += ln[c] + np.linalg.norm(xyz[c] - xyz[n])
+    total = max(ln[root], 1e-9)
+    parts, inside = [], np.zeros(len(nodes), bool)
+    for c in order:                                           # top-down: keep only the outermost parts
+        p = par[c]
+        if p < 0 or inside[c]:
+            continue
+        drop = xyz[p][2] - low[c]
+        share = (ln[c] + np.linalg.norm(xyz[c] - xyz[p])) / total
+        if drop > HANG_DROP_M and share >= HANG_MIN_SHARE:
+            sub, stack = [], [c]
+            while stack:
+                n = stack.pop(); sub.append(n); stack.extend(kids[n])
+            # it must really hang: most of its wood below the attachment (a limb growing up with one
+            # drooping side branch does not count; MIR3_T02). If not, its sub-parts are checked next.
+            seg = np.array([np.linalg.norm(xyz[n] - xyz[par[n]]) for n in sub])
+            mid = np.array([0.5 * (xyz[n][2] + xyz[par[n]][2]) for n in sub])
+            if seg.sum() <= 0 or seg[mid < xyz[p][2]].sum() < HANG_BELOW_SHARE * seg.sum():
+                continue
+            inside[sub] = True
+            lo = lowid[c]
+            below = (~inside) & (xyz[:, 2] <= xyz[lo][2] + 0.05)
+            gap = float(np.min(np.linalg.norm(xyz[below] - xyz[lo], axis=1))) if below.any() else float("inf")
+            parts.append((drop, share, gap))
+    return {"hanging_share": round(float(sum(p[1] for p in parts)), 3), "hanging_parts": len(parts),
+            "hanging_max_drop_m": round(max((p[0] for p in parts), default=0.0), 2),
+            "hanging_short_gap": sum(p[2] <= HANG_SHORT_GAP_M for p in parts)}
+
+
 def wood_length(work):
     skel = work / "02_skeleton.json"
     if not skel.exists():
         return None
     return round(sum(b["length_m"] for b in json.loads(skel.read_text())["branches"]), 1)
+
+
+def mesh_check(work):
+    """Flying pieces of the final mesh (check_mesh.py, after stage 03), or None before the mesh exists."""
+    f = work / "03_mesh_check.json"
+    if not f.exists():
+        return {}
+    r = json.loads(f.read_text())
+    return {"mesh_flying_parts": r["flying_parts"], "mesh_flying_share": r["flying_share"],
+            "mesh_flying_max_gap_mm": r["flying_max_gap_mm"]}
 
 
 def review_of(tree):
@@ -105,7 +185,10 @@ def verdict(m):
         return "reject", reject
     reasons = [r for r, bad in ((f"gappy ({far})", m["far_share"] > FAR_BORDERLINE),
                                 (small, m["wood_m"] is not None and m["wood_m"] < WOOD_BORDERLINE_M),
-                                ("no skeleton yet, size not checked", m["wood_m"] is None)) if bad]
+                                ("no skeleton yet, size not checked", m["wood_m"] is None),
+                                (f"mesh has flying pieces ({m.get('mesh_flying_parts')} parts, "
+                                 f"{m.get('mesh_flying_share', 0):.1%} of the mesh)",
+                                 m.get("mesh_flying_share", 0) > FLYING_BORDERLINE)) if bad]
     return ("borderline" if reasons else "usable"), reasons
 
 
@@ -120,25 +203,29 @@ def main():
     if not trees:
         ap.error("give tree ids, --plot or --all")
 
-    print(f"{'tree':10s} {'verdict':10s} {'far':>5s} {'wood':>6s} {'gap med':>8s} {'points':>7s}  why")
+    print(f"{'tree':10s} {'verdict':10s} {'far':>5s} {'wood':>6s} {'gap med':>8s} {'points':>7s} {'hang':>5s}  why")
     for t in trees:
         work = tree_dir(t)
         pts = np.asarray(o3d.io.read_point_cloud(str(work / "01_voxel40mm.ply")).points)
         height = float(np.ptp(pts[:, 2]))
         m = {"points": int(len(pts)), "height_m": round(height, 2), "far_gap_m": round(max(FAR_GAP_MIN_M, FAR_GAP_FRAC * height), 2),
-             "wood_m": wood_length(work), **continuity(pts, max(FAR_GAP_MIN_M, FAR_GAP_FRAC * height))}
+             "wood_m": wood_length(work), **continuity(pts, max(FAR_GAP_MIN_M, FAR_GAP_FRAC * height)),
+             **mesh_check(work), **hanging(work)}
         v, reasons = verdict(m)
         out = {"tree": t, "verdict": v, "reasons": reasons, "auto_verdict": v, "metrics": m,
                "thresholds": {"far_gap_frac": FAR_GAP_FRAC, "far_reject": FAR_REJECT,
                               "far_borderline": FAR_BORDERLINE, "wood_reject_m": WOOD_REJECT_M,
-                              "wood_borderline_m": WOOD_BORDERLINE_M}}
+                              "wood_borderline_m": WOOD_BORDERLINE_M, "flying_borderline": FLYING_BORDERLINE,
+                              "hang_drop_m": HANG_DROP_M, "hang_min_share": HANG_MIN_SHARE,
+                              "hang_below_share": HANG_BELOW_SHARE,
+                              "hang_short_gap_m": HANG_SHORT_GAP_M}}
         review = review_of(t)
         if review:
             v = out["verdict"] = review["verdict"]
             out["review"] = review.get("note", "")
         (work / "validation.json").write_text(json.dumps(out, indent=2))
         print(f"{t:10s} {v:10s} {m['far_share']:5.3f} {m['wood_m'] or 0:6.1f} {m['gap_median_m']:8.2f} "
-              f"{m['points']:7d}  {'; '.join(reasons)}{'  [reviewed: ' + review.get('note', '') + ']' if review else ''}")
+              f"{m['points']:7d} {m.get('hanging_share', 0):5.2f}  {'; '.join(reasons)}{'  [reviewed: ' + review.get('note', '') + ']' if review else ''}")
 
 
 if __name__ == "__main__":
