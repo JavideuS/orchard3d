@@ -6,6 +6,9 @@ A ground/grass patch left in the cloud is removed first, but only when clearly p
 Usage:
     python pipeline/01_prepare.py <tree.laz> <work_dir> [--no-clean] [--voxel-mm 40 20 ...]
 
+Exact duplicate points (20-50% of the raw plot clouds) are removed after the cleaning, whose
+thresholds were set with them present (--keep-duplicates: not removed).
+
 Writes into <work_dir>:
     01_clean.ply            full-resolution coloured cloud, trunk base at (0, 0, 0);
                             the colour reference for later phases
@@ -101,6 +104,8 @@ def main():
     ap.add_argument("laz", type=Path)
     ap.add_argument("work_dir", type=Path)
     ap.add_argument("--no-clean", action="store_true", help="only recentre")
+    ap.add_argument("--keep-duplicates", action="store_true",
+                    help="keep exact duplicate points (the behaviour before Nov 18)")
     ap.add_argument("--voxel-mm", type=int, nargs="*", default=DEFAULT_VOXEL_MM,
                     help="voxel sizes in mm for downsampled copies (none: skip)")
     args = ap.parse_args()
@@ -123,6 +128,14 @@ def main():
         counts["after_sor"] = len(pcd.points)
         pcd, _ = pcd.remove_radius_outlier(RADIUS_MIN_POINTS, RADIUS_M)
         counts["after_radius"] = len(pcd.points)
+
+    if not args.keep_duplicates:
+        # AFTER the cleaning: the outlier filters' thresholds were set on clouds that hold the duplicates
+        # (removing them first made the filters drop ~78% of the real points on MIR2: Nov 18). Duplicates
+        # are removed for the later stages, where they doubled the point counts of the radius fits.
+        _, idx = np.unique(np.asarray(pcd.points), axis=0, return_index=True)
+        pcd = pcd.select_by_index(np.sort(idx).tolist())
+        counts["after_dedup"] = len(pcd.points)
 
     o3d.io.write_point_cloud(str(args.work_dir / "01_clean.ply"), pcd)
 
