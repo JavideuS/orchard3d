@@ -10,14 +10,21 @@ Order rule (deterministic, written for open-vase orchard trees, not TreeQSM's):
     Crotch zone: ends CROTCH_ZONE_DIAMETERS trunk diameters above the crotch height, because
     the limbs of a vase tree leave the trunk over a short height, not at one point. The
     crotch = nodes reachable from the base without leaving the zone.
-    Trunk (order 0): inside the crotch, at each fork the most vertical child among those at
-    least TRUNK_RADIUS_TOL times as thick as the thickest.
+    Trunk (order 0): from the base up to the crotch height (it ends at the node closest to it,
+    never continues into the crotch zone above); at each fork the most vertical child among
+    those at least TRUNK_RADIUS_TOL times as thick as the thickest.
     Every other child of a crotch node starts an order-1 lineage. Along a lineage, at each
     fork the child carrying the most wood (largest total branch length beyond the fork, all
     twigs counted; not the longest single path, not direction) keeps the order, the others
     get order + 1. 02b's branches and depth are not used.
-    Scaffolds = edges leaving the crotch whose subtree carries at least MIN_SCAFFOLD_SHARE
-    of the tree's total branch length (small shoots on the trunk are order 1, not scaffolds).
+    Hard limit (CLOUD_SPLIT_LIMIT, off for now): if the cloud separates into 2+ limbs (02c_branches.cloud_crotch) below that fork,
+    the crotch is the separation height (the skeleton merged the limbs; the trunk cannot be
+    above where the wood is already split).
+    Scaffolds (SCAFFOLD_RULE "primary", default): the primary limbs, i.e. the side children of the
+    main path up to the skeleton fork + SCAFFOLD_PRIMARY_DIAMETERS trunk diameters, plus the main
+    continuation, each carrying at least MIN_SCAFFOLD_SHARE of the tree's total branch length (small
+    shoots on the trunk are order 1, not scaffolds); a limb that forks again just above counts once.
+    ("zone": edges leaving the crotch zone, the rule before Nov 18.)
 
 Reads  02_skeleton.json (nodes, trunk_profile), 01_clean.ply (figure only)
 Writes 06_qsm_tree.json   one row of tree metrics (units in the names), with trust classes
@@ -36,7 +43,14 @@ import numpy as np
 
 CROTCH_ZONE_DIAMETERS = 1.0   # R: zone above the trunk outline, in trunk diameters at its top
 MIN_SCAFFOLD_SHARE = 0.10     # T: set on the 6 hand-cut trees (scaffolds carry 12-45%, shoots < 3%)
-CROTCH_SOURCE = "fork"        # "fork": first major fork (all trees, twins agree); "outline": top of the stage-2 trunk outline where one exists
+CROTCH_SOURCE = "rule"        # "rule" (default since Nov 18): 02c_branches.crotch_rule = cloud widening onset, or the
+                              # fork minus its bias when the widening is a false split (tuned on 43 hand labels:
+                              # MAE 0.09 m vs 0.22 m for the fork); "fork": first major fork; "outline": 02b outline top
+CLOUD_SPLIT_LIMIT = False     # off: the cloud separation fires far too low on sparse MIR2 (Nov 18: 175/286 crotches
+                              # lowered, 113 scaffold counts changed); needs hand labels to tune before use
+SCAFFOLD_RULE = "primary"     # "primary" (default since Nov 18): primary limbs off the main path (see label);
+                              # "zone": limbs crossing the crotch-zone top (the rule before)
+SCAFFOLD_PRIMARY_DIAMETERS = 0.25  # T: primary limbs counted up to the fork + this many trunk diameters (labels)
 TRUNK_RADIUS_TOL = 0.8        # T: in the zone the trunk follows the most vertical child at least this thick (vs thickest)
 ORDER_COLOURS = ["#5b3a1e", "#d1495b", "#2e86ab", "#3aa66b", "#edae49", "#7b5ea7", "#888888"]
 ORDER_NAMES = ["trunk", "order 1 (scaffolds + shoots on the trunk)", "order 2", "order 3", "order 4", "order 5", "order 6+"]
@@ -86,7 +100,7 @@ def major_fork(xyz, par, kids, sub, root):
     return cur
 
 
-def label(sk):
+def label(sk, crotch_m=None):
     nodes = sk["nodes"]
     xyz = np.array([n["xyz"] for n in nodes])
     rad = np.array([n["radius"] for n in nodes])
@@ -97,13 +111,39 @@ def label(sk):
 
     fork = major_fork(xyz, par, kids, sub, root)
     profile = sk.get("trunk_profile")
-    if CROTCH_SOURCE == "outline" and profile and profile.get("z"):
+    if sk.get("crotch"):  # given by the skeleton (02c: where the cloud splits; the trunk is one piece below)
+        top = float(sk["crotch"]["height_m"])
+        r_top = float(rad[sk["crotch"]["trunk_top_node"]])
+        source = sk["crotch"]["source"]
+        zone_given = sk["crotch"].get("zone_top_m")
+    elif CROTCH_SOURCE == "outline" and profile and profile.get("z"):
         top = max(profile["z"])
         r_top = float(np.mean(profile["radius"][int(np.argmax(profile["z"]))]))  # mean of the outline radii
         source = "outline"
     else:  # the first major fork (default; also the only option on sparse scans without an outline)
         top, r_top, source = float(xyz[fork][2]), float(rad[fork]), "major_fork"
+    if crotch_m is not None and not sk.get("crotch"):
+        # given from outside (a crotch rule on the cloud, or a hand label for evaluation)
+        path, cur = [root], root
+        while kids[cur]:
+            cur = max(kids[cur], key=lambda c: sub[c]); path.append(cur)
+        near = min(path, key=lambda n: abs(xyz[n][2] - crotch_m))
+        top, r_top, source = float(crotch_m), float(rad[near]), sk.get("crotch_source", "given")
+    split = sk.get("cloud_split_m")
+    if CLOUD_SPLIT_LIMIT and split is not None and not sk.get("crotch") and crotch_m is None and split < top:
+        # hard limit: the trunk cannot continue above the height where the cloud separates
+        path, cur = [root], root
+        while kids[cur]:
+            cur = max(kids[cur], key=lambda c: sub[c]); path.append(cur)
+        near = min(path, key=lambda n: abs(xyz[n][2] - split))
+        top, r_top, source = float(split), float(rad[near]), "cloud_split_limit"
     zone = top + CROTCH_ZONE_DIAMETERS * 2 * r_top
+    if crotch_m is not None and not sk.get("crotch"):
+        # the crotch (trunk end) comes from outside and is usually below the skeleton's fork, where the
+        # skeleton still has the limbs merged: the zone (and so the scaffold count) keeps the fork's top
+        zone = max(zone, float(xyz[fork][2]) + CROTCH_ZONE_DIAMETERS * 2 * float(rad[fork]))
+    if sk.get("crotch") and zone_given:
+        zone = max(zone, float(zone_given))
 
     # crotch region: the part of the tree reachable from the base without leaving the zone
     inside = np.zeros(len(par), dtype=bool)
@@ -138,11 +178,15 @@ def label(sk):
         order[cur], qbranch[cur] = 0, 0
         ks = kids[cur]
         nxt = None
-        if any(inside[c] for c in ks):
-            thick = [c for c in ks if inside[c]]
-            rmax = max(rad[c] for c in thick)
-            thick = [c for c in thick if rad[c] >= TRUNK_RADIUS_TOL * rmax]
+        # the trunk ends at the crotch: continue only while that brings the trunk end closer to
+        # the crotch height (the wood above it, still inside the zone, belongs to the limbs)
+        cand = [c for c in ks if inside[c]] if xyz[cur][2] < top else []
+        if cand:
+            rmax = max(rad[c] for c in cand)
+            thick = [c for c in cand if rad[c] >= TRUNK_RADIUS_TOL * rmax]
             nxt = max(thick, key=lambda c: _verticality(xyz, kids, sub, c))
+            if xyz[nxt][2] > top and abs(xyz[nxt][2] - top) >= abs(xyz[cur][2] - top):
+                nxt = None                                   # stepping over would end farther from the crotch
         for c in ks:
             if c != nxt:
                 lineage(c, 1)
@@ -160,10 +204,28 @@ def label(sk):
             limbs.append({"branch": int(qbranch[c]), "node": int(c), "attach_z": round(float(xyz[p][2]), 3),
                           "share": float((sub[c] + np.linalg.norm(xyz[c] - xyz[p])) / total),
                           "base_radius_m": float(rad[c])})
+    if SCAFFOLD_RULE == "primary":
+        # primary limbs: up the main path (largest subtree) to the skeleton fork + SCAFFOLD_PRIMARY_DIAMETERS
+        # trunk diameters, every side child carrying MIN_SCAFFOLD_SHARE of the wood, plus the main
+        # continuation; a limb that forks again just above counts once (hand labels: 62% exact vs 56%)
+        ztop = float(xyz[fork][2]) + SCAFFOLD_PRIMARY_DIAMETERS * 2 * float(rad[fork])
+        limbs, cur, main = [], root, None
+
+        def limb(c, p):
+            return {"branch": int(qbranch[c]), "node": int(c), "attach_z": round(float(xyz[p][2]), 3),
+                    "share": float((sub[c] + np.linalg.norm(xyz[c] - xyz[p])) / total), "base_radius_m": float(rad[c])}
+        while kids[cur]:
+            ks = sorted(kids[cur], key=lambda c: -sub[c]); main = ks[0]
+            limbs += [limb(c, cur) for c in ks[1:]]
+            if xyz[main][2] > ztop:
+                break
+            cur = main
+        if main is not None:
+            limbs.append(limb(main, cur))
     scaffolds = sorted((l for l in limbs if l["share"] >= MIN_SCAFFOLD_SHARE), key=lambda l: -l["share"])
     return order, qbranch, starts, {
         "crotch_zone_top_m": round(zone, 3), "crotch_height_m": round(top, 3), "crotch_source": source,
-        "major_fork_m": round(float(xyz[fork][2]), 3),
+        "major_fork_m": round(float(xyz[fork][2]), 3), "cloud_split_m": split,
         "trunk_radius_at_top_m": round(r_top, 3), "trunk_length_m": round(trunk_len, 3),
         "total_branch_length_m": round(total, 2), "scaffolds": scaffolds}
 
@@ -279,8 +341,9 @@ def tree_metrics(sk, order, starts, info, cloud, meta, validation):
         m["tcsa_source"] = "outline"
     else:
         trunk_outline_vol = 0.0
-    r_sk = float(np.interp(TCSA_HEIGHT_M, [xyz[i][2] for i in np.where(order == 0)[0]],
-                           [rad[i] for i in np.where(order == 0)[0]]))
+    tn = np.where(order == 0)[0]
+    tn = tn[np.argsort(xyz[tn][:, 2])]                      # np.interp needs increasing heights
+    r_sk = float(np.interp(TCSA_HEIGHT_M, xyz[tn][:, 2], rad[tn]))
     m["trunk_diameter_skeleton_cm"] = round(200 * r_sk, 1)
     m["tcsa_skeleton_cm2"] = round(np.pi * r_sk ** 2 * 1e4, 1)
     if "tcsa_cm2" not in m:  # sparse scans: no outline, use the skeleton circle (outline/skeleton diameter ~0.94)
@@ -391,6 +454,34 @@ TRUST = {
 }
 
 
+def _branches():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("branches", Path(__file__).parent / "02c_branches.py")
+    br = importlib.util.module_from_spec(spec); spec.loader.exec_module(br)
+    return br
+
+
+def cloud_split(cloud, sk):
+    """Height where the cloud separates into 2+ limbs (02c_branches.cloud_crotch), or None."""
+    root = next(n for n in sk["nodes"] if n["parent"] < 0)
+    res, _, _ = _branches().cloud_crotch(cloud, np.asarray(root["xyz"][:2], float))
+    return None if res is None else round(float(res["split_m"]), 3)
+
+
+def crotch_by_rule(cloud, sk):
+    """(crotch height, diagnostics) from 02c_branches.crotch_rule on this skeleton and cloud."""
+    br = _branches()
+    root = next(n for n in sk["nodes"] if n["parent"] < 0)
+    res, _, _ = br.cloud_crotch(cloud, np.asarray(root["xyz"][:2], float))
+    fork = label(sk)[3]["major_fork_m"]
+    cm = br.crotch_rule(fork, res)
+    diag = {"fork_m": fork, "widen_m": None if res is None else round(res["widen_m"], 3),
+            "split_m": None if res is None else round(res["split_m"], 3),
+            "fallback_to_fork": res is None or abs(cm - (round(res["widen_m"], 3))) > 1e-6,
+            "params": br.CROTCH_RULE_PARAMS}
+    return cm, diag
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("work_dir", type=Path)
@@ -398,7 +489,16 @@ def main():
     args = ap.parse_args()
     w = args.work_dir
     sk = json.loads((w / "02_skeleton.json").read_text())
-    order, qbranch, starts, info = label(sk)
+    import open3d as o3d
+    cloud = np.asarray(o3d.io.read_point_cloud(str(w / "01_clean.ply")).points)
+    sk["cloud_split_m"] = cloud_split(cloud, sk) if CLOUD_SPLIT_LIMIT else None
+    if CROTCH_SOURCE == "rule":
+        cm, diag = crotch_by_rule(cloud, sk)
+        sk["crotch_source"] = "rule_fork_fallback" if diag["fallback_to_fork"] else "rule_widening"
+        order, qbranch, starts, info = label(sk, crotch_m=cm)
+        info["crotch_rule"] = diag
+    else:
+        order, qbranch, starts, info = label(sk)
     branches, by_order = summarise(sk, order, qbranch, starts, info)
     out = {
         "source": "02_skeleton.json",
@@ -412,8 +512,6 @@ def main():
     }
     (w / "06_qsm_graph.json").write_text(json.dumps(out))
 
-    import open3d as o3d
-    cloud = np.asarray(o3d.io.read_point_cloud(str(w / "01_clean.ply")).points)
     meta = json.loads((w / "metadata.json").read_text()) if (w / "metadata.json").exists() else {}
     val = json.loads((w / "validation.json").read_text()) if (w / "validation.json").exists() else None
     m, cyl = tree_metrics(sk, order, starts, info, cloud, meta, val)
