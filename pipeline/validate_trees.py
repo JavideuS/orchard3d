@@ -109,7 +109,11 @@ def hanging(work):
     skel = work / "02_skeleton.json"
     if not skel.exists():
         return {}
-    nodes = json.loads(skel.read_text())["nodes"]
+    return hanging_of_nodes(json.loads(skel.read_text())["nodes"])
+
+
+def hanging_of_nodes(nodes):
+    """hanging() on any skeleton given as nodes {xyz, parent} (also the hybrid's)."""
     xyz = np.array([n["xyz"] for n in nodes]); par = np.array([n["parent"] for n in nodes])
     kids = [[] for _ in nodes]
     for c, p in enumerate(par):

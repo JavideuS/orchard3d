@@ -8,7 +8,10 @@ Method (Verroust & Lazarus 2000, as used by TreeQSM):
      a fan of long straight ones to the trunk ("--bridge main": old rule, every piece
      straight to the largest one).
   2. Trunk base = the largest connected patch of the lowest slice (drops
-     ground debris). Geodesic distance from all of its points.
+     ground debris). Geodesic distance from all of its points. Gravity links (gravity_links):
+     a part whose shortest path comes DOWN from the crown (a limb reached from above through a
+     scan gap) gets a penalised link from its bottom to wood below, across gaps up to
+     --gravity-gap-m, so it is reached from below as it grows.
   3. Slice by geodesic distance; split each slice into connected clusters.
      Clusters of the same slice that overlap (arcs of one hollow limb ring)
      are merged, which removes the parallel "diamond" chains.
@@ -53,6 +56,14 @@ BRIDGE_DIR_RADIUS_M = 0.15 # branch direction at a link end: PCA of the piece's 
 BRIDGE_ELONGATION = 3.0    # ...used only if clearly elongated (l1 > this x l2)
 BRIDGE_SEARCH_M = 1.5      # candidate links between pieces up to this gap
 DEFAULT_SMOOTH_ITERS = 3
+GRAV_GAP_M = 0.5          # gravity links (see gravity_links): longest gap bridged below a hanging part...
+GRAV_PENALTY = 2.0        # ...each costs this x its length in the shortest-path search
+GRAV_MIN_DESCENT_M = 0.3  # a point "hangs" when its path from the base comes down this far after its highest point
+GRAV_OK_DESCENT_M = 0.1   # a point is properly reached (a link target) when it descends at most this
+GRAV_BOTTOM_M = 0.05      # links start from the lowest points of a hanging part (within this of its bottom)...
+GRAV_RISE_M = 0.05        # ...and never go up by more than this
+GRAV_MIN_POINTS = 20      # hanging parts smaller than this (~0.8 m of thin limb) are droop, not limbs: ignored (MIR3_T48)
+GRAV_ROUNDS = 3
 
 
 def load_points(path):
@@ -153,6 +164,66 @@ def bridge_components(pts, rows, cols, d):
         new_r.append(other_idx[j]); new_c.append(main_idx[nearest[j]]); new_d.append(gap[j])
     return (np.concatenate([rows, new_r]), np.concatenate([cols, new_c]),
             np.concatenate([d, new_d]), len(new_r))
+
+
+def gravity_links(pts, graph, base, gap_m=GRAV_GAP_M):
+    """Gravity prior: wood is reached from below. Where the scan misses a stretch of a limb, the limb
+    stays connected only through the crown, so its shortest path from the base goes up a neighbouring
+    limb and back down, and the level-set skeleton hangs it from the crown (MIR2_T134, MIR3_T40).
+    Here: run the shortest-path search, measure how far each point's path DESCENDS after its highest
+    point; points descending more than GRAV_MIN_DESCENT_M hang. For each hanging part (connected
+    hanging points), link its BOTTOM (lowest points) to the nearest properly reached point (descent
+    <= GRAV_OK_DESCENT_M) at most gap_m away and not higher, at GRAV_PENALTY x the gap length.
+    Repeated GRAV_ROUNDS times (a fixed part changes the descent of others). Only the bottom is
+    linked, so a hanging point that merely passes close to another limb in the crown is not joined
+    to it. Returns the graph with the links and [(gap_m, part_points), ...]."""
+    n = len(pts); z = pts[:, 2]; added = []
+    for _ in range(GRAV_ROUNDS):
+        geo, pred = dijkstra(graph, directed=False, indices=base, min_only=True, return_predecessors=True)[:2]
+        reach = np.isfinite(geo)
+        maxz = z.copy()
+        for i in np.argsort(geo):                              # parents come first along each path
+            if reach[i] and pred[i] >= 0:
+                maxz[i] = max(maxz[i], maxz[pred[i]])
+        descent = maxz - z
+        hang = reach & (descent > GRAV_MIN_DESCENT_M)
+        ok = reach & (descent <= GRAV_OK_DESCENT_M)
+        if not hang.any() or not ok.any():
+            break
+        part = components_within(graph.tocoo(), hang, n)
+        kd = cKDTree(pts[ok]); ok_idx = np.flatnonzero(ok)
+        new = []
+        for c in np.unique(part[hang]):
+            members = np.flatnonzero(hang & (part == c))
+            if len(members) < GRAV_MIN_POINTS:
+                continue
+            bottom = members[z[members] <= z[members].min() + GRAV_BOTTOM_M]
+            best = None
+            for h in bottom:
+                for dist, j in zip(*kd.query(pts[h], k=16, distance_upper_bound=gap_m)):
+                    if not np.isfinite(dist):
+                        break
+                    t = ok_idx[j]
+                    if z[t] <= z[h] + GRAV_RISE_M and (best is None or dist < best[0]):
+                        best = (dist, h, t); break
+            if best is not None:
+                new.append(best); added.append((round(float(best[0]), 3), int(len(members))))
+        if not new:
+            break
+        r = [h for _, h, _ in new]; c_ = [t for _, _, t in new]; w = [max(dist, 1e-3) * GRAV_PENALTY for dist, _, _ in new]
+        link = coo_matrix((w + w, (r + c_, c_ + r)), shape=(n, n)).tocsr()
+        graph = _add_edges(graph, link)
+    return graph, added
+
+
+def _add_edges(graph, link):
+    """Union of two weighted graphs, keeping the smaller weight where both have an edge."""
+    a = graph.tocoo(); b = link.tocoo()
+    rows = np.concatenate([a.row, b.row]); cols = np.concatenate([a.col, b.col]); w = np.concatenate([a.data, b.data])
+    order = np.lexsort((w, cols, rows))
+    rows, cols, w = rows[order], cols[order], w[order]
+    first = np.ones(len(rows), bool); first[1:] = (rows[1:] != rows[:-1]) | (cols[1:] != cols[:-1])
+    return coo_matrix((w[first], (rows[first], cols[first])), shape=graph.shape).tocsr()
 
 
 def components_within(graph_coo, mask, n):
@@ -360,6 +431,8 @@ def main():
     ap.add_argument("--no-merge", action="store_true", help="keep overlapping same-level clusters")
     ap.add_argument("--bridge", choices=["chain", "main"], default="chain",
                     help="chain: pieces linked through each other (default); main: each straight to the tree")
+    ap.add_argument("--gravity-gap-m", type=float, default=GRAV_GAP_M,
+                    help="gravity links below hanging parts up to this gap (0: off, the behaviour before Nov 24)")
     ap.add_argument("--out", default="02_skeleton_raw", help="output file stem")
     ap.add_argument("--plot", action="store_true")
     args = ap.parse_args()
@@ -375,6 +448,9 @@ def main():
     graph = graph.maximum(graph.T)
 
     base, base_slice_total = trunk_base(pts, graph.tocoo())
+    gravity = []
+    if args.gravity_gap_m > 0:
+        graph, gravity = gravity_links(pts, graph, base, args.gravity_gap_m)
     cluster, level, geo, pred = level_set_clusters(pts, graph, base, BIN_FACTOR * args.voxel_m)
     n_before_merge = cluster.max() + 1
     merged = 0
@@ -402,6 +478,7 @@ def main():
     edge = np.linalg.norm(centroids[parent >= 0] - centroids[parent[parent >= 0]], axis=1)
     stats = {
         "working_points": n, "reference_points": len(ref), "bridge": args.bridge, "bridged_components": int(bridged),
+        "gravity_links": len(gravity), "gravity_gap_m": [g for g, _ in gravity],
         "base_points": {"slice": base_slice_total, "used": int(len(base))},
         "clusters_before_merge": int(n_before_merge), "merges": int(merged),
         "smooth_iters": args.smooth_iters,
@@ -420,7 +497,7 @@ def main():
     out = {"source_cloud": args.cloud, "params": {
         "k": K_NEIGHBOURS, "max_edge_m": MAX_EDGE_FACTOR * args.voxel_m,
         "bin_m": BIN_FACTOR * args.voxel_m, "merge": not args.no_merge,
-        "smooth_iters": args.smooth_iters}, "stats": stats, "nodes": nodes}
+        "smooth_iters": args.smooth_iters, "gravity_gap_m": args.gravity_gap_m}, "stats": stats, "nodes": nodes}
     (args.work_dir / f"{args.out}.json").write_text(json.dumps(out))
     save_obj_polylines(args.work_dir / f"{args.out}.obj", centroids, parent)
     if args.plot:
