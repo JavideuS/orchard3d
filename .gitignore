@@ -16,6 +16,8 @@ handoff/
 
 # Personal notes, not part of the repo
 plan.md
+# Finished one-off experiments: kept locally, findings in tools/README.md
+experiments/
 code_reviews/
 
 # Python / editors

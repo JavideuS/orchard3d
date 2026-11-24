@@ -1,6 +1,6 @@
 # tools/
 
-Development checks. None of them is needed to run the pipeline.
+Development checks, labelling and figures. None of them is needed to run the pipeline.
 
 | File | What it checks |
 |---|---|
@@ -10,6 +10,18 @@ Development checks. None of them is needed to run the pipeline.
 | `render_closeups.py` | **Runs inside Blender.** Grey close-ups of twig junctions, to compare mesher versions |
 | `compare_scene.py <PLOT> --tag <tag>` | A Unity scene with two versions of each tree side by side (e.g. after a mesher change) |
 
+Labels and the rules they score (see `reviews/README.md` for the definitions):
+
+| File | What it does |
+|---|---|
+| `label_crotch.py` | Local web page to label the crotch line and the scaffold count (four side views + 3D, limit dome) |
+| `eval_labels.py` | Scores the crotch and scaffold rules against the labels; leave-one-plot-out tuning |
+| `scaffold_gallery.py` | Skeleton coloured by counted scaffold over the cloud, for the trees where count and label disagree |
+| `hanging_figs.py` / `gravity_figs.py` | Hanging wood (validator rule) per tree / before-after images of a stage-2 change |
+| `flying_figs.py` | Flying pieces of the final meshes (from `check_mesh.py`) |
+| `render_glb.py`, `report_figures.py`, `export_work.py` | Mesh renders, report figures, a lean copy of `work/` for sharing |
+| `treeqsm/` | TreeQSM / PyTLidar runners and the comparison with our QSM (TreeQSM itself not included: GPLv3) |
+
 Typical use before committing a change to a stage:
 
 ```bash
@@ -17,3 +29,17 @@ python tools/regression_check.py snapshot --dir backups/regression/before
 # ... change code, rerun pipeline/run_all.sh on the trees ...
 python tools/regression_check.py compare --dir backups/regression/before
 ```
+
+## Finished experiments (not in git)
+
+One-off scripts that answered a question and are not maintained against current outputs. They
+live in `experiments/` (ignored by git, kept locally: back it up), runnable from there. Results:
+
+| Script | Question | Result |
+|---|---|---|
+| `dedup_check.py` (Nov 18) | What does removing exact duplicate points change? | Shape unchanged; wood volume MIR1 -1..-8 %, MIR3 ~-15 %, MIR2 ~-35 % (radius fits miss their point minimum). Removing them before the outlier filters drops most of MIR2 (usable 108 -> 64): dedup goes after them |
+| `stem_count.py` (Nov 24) | Count scaffolds from separate cloud stems just above the crotch? | 35/60 vs 37/60 for the skeleton, different errors (one of the two right on 49/60). After relabelling the 31 disagreements with definition 2.1: skeleton 23/31, cloud 13/31. Not pursued |
+| `stem_track.py` (Nov 24) | Follow the stems slice by slice (a limb forking after one trunk diameter counts once)? | At most 29/60: thin slices break at scan gaps. Not pursued |
+| `treeqsm/pytlidar_vs_matlab.py`, `pytlidar_figs.py` (Nov) | Does PyTLidar reproduce MATLAB TreeQSM on our trees? | It follows TreeQSM; branches more realistic than ours above the crotch but sparse and segmented: led to the hybrid (stage 2c) |
+| `treeqsm/hybrid_figs.py`, `compose_hybrid.py`, `compose_smooth.py`, `compose_mesh3d.py` (Nov) | Figures to judge smoothed TreeQSM and the hybrid against ours | Hybrid kept as an option; it hangs about as much as ours (mean hanging share 0.070 vs 0.075) |
+| `treeqsm/support_cut.py` (Nov) | Cut branches the scan does not back (point support < 50 %)? | Applied to the smoothed PyTLidar model and the hybrid only; not used in the pipeline |
