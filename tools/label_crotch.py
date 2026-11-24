@@ -27,6 +27,14 @@ Keys:  click x2  the trunk-end line              enter / n   save and go to the 
        + / -   bigger / smaller panels
        v       3D view of the tree (rotate with the mouse; your crotch shown as a disc and the line)
        k       in 3D: the pipeline's skeleton, one colour per counted scaffold (hidden by default)
+       o       "or N": the next 1-9 sets a second acceptable count (the tree allows both; 0 clears it)
+       q       toggle "low quality" (too few points to separate the limbs: left out of tuning/scoring)
+Once the crotch line is drawn (or after one click, as a preview), the page measures the trunk
+diameter D under it (pipeline/trunk_measures.py: 30-10 cm below the crotch) and draws the LIMIT: a
+half-circle of radius R = max(D, 15 cm) around the trunk-head centre at crotch height (orange, every
+side view; a dome in 3D), D as a bracket on the trunk where it is measured, and the minimum width
+max(D/3, 5 cm) as a bar. The scaffold rule (reviews/README.md, definition 2.1) is read off the
+screen: a limb counts when it separates from the rest inside the limit and is at least that wide.
 Labels go to reviews/crotch_labels.json, saved by the server on every "save" (close the page or
 stop the server anytime; labelled trees are skipped next time unless --redo). Per tree:
     line          {azimuth_deg, p1: [u, z], p2: [u, z], p1_xyz, p2_xyz}: u = horizontal position
@@ -39,6 +47,10 @@ stop the server anytime; labelled trees are skipped next time unless --redo). Pe
     reject        not a tree / unusable (no line needed)
     near_split    a primary limb forks again close above (06_qsm may count its two arms as
                   separate scaffolds when that fork is inside its crotch zone)
+    n_scaffolds_alt   int or null: a second acceptable count ("or N"; either scores as right)
+    low_quality   too few points to separate the limbs (excluded from tuning and scoring)
+    trunk_d_m, limit_r_m, min_width_m   D, the limit radius and the minimum width shown while labelling
+    definition    "2.1" (2: the flat line at crotch + D, 2026-11-24 morning)
     unsure, no_crotch, date
 Heights are in the tree's local frame (base at 0), the same as 06_qsm's crotch_height_m.
 Tree order: usable trees, the plots interleaved and shuffled with a fixed seed, so the first N
@@ -64,6 +76,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "pipeline"))
 from pipeline_paths import all_plots, plot_trees, tree_dir  # noqa: E402
+from trunk_measures import trunk_diameter  # noqa: E402
 
 OUT = ROOT / "reviews" / "crotch_labels.json"
 AZIMUTHS = (0, 45, 90, 135)
@@ -78,6 +91,11 @@ MAX_3D_POINTS = 250000      # points sent to the 3D view
 # ---------------------------------------------------------------- labels and trees
 def load_labels():
     return json.loads(OUT.read_text()) if OUT.exists() else {}
+
+
+def is_v2(rec):
+    """Labelled with definition 2 (the measured limit line, 2026-11-24)."""
+    return bool(rec) and (rec.get("definition") in (2, "2.1") or "trunk_d_m" in rec)
 
 
 def save_labels(labels):
@@ -164,6 +182,17 @@ class TreeView:
         self.png, self.est = {}, None
         self.splat = 2 if len(xyz) > 30000 else 3
 
+    def diameter(self, crotch_z):
+        """Trunk diameter D under this crotch height (pipeline/trunk_measures.py), centre relative to the base axis."""
+        r = trunk_diameter(self.full, float(crotch_z))
+        if r["centre_xy"] is not None:
+            r["centre_rel"] = [round(r["centre_xy"][0] - float(self.base[0]), 4), round(r["centre_xy"][1] - float(self.base[1]), 4)]
+        r["crotch_m"] = round(float(crotch_z), 3)
+        r["limit_m"] = None if r["d_m"] is None else round(float(crotch_z) + r["d_m"], 3)
+        if r.get("head_xy") is not None:
+            r["head_rel"] = [round(r["head_xy"][0] - float(self.base[0]), 4), round(r["head_xy"][1] - float(self.base[1]), 4)]
+        return r
+
     def meta(self):
         return {"base": [round(float(v), 4) for v in self.base], "u_min": -U_HALF_M, "u_max": U_HALF_M,
                 "z_min": self.zmin, "z_max": self.zmax, "width": self.w, "height": self.h, "azimuths": AZIMUTHS}
@@ -231,6 +260,7 @@ class App:
         self.labels = load_labels()
         self.views, self.lock = {}, threading.Lock()
         self.start = 0
+        self.relabel = False      # --trees given: enter walks through every listed tree (relabelling)
 
     def view(self, t):
         with self.lock:
@@ -245,7 +275,8 @@ class App:
         rec = {"unsure": bool(body.get("unsure")), "no_crotch": bool(body.get("no_crotch")),
                "reject": bool(body.get("reject")),
                "near_split": bool(body.get("near_split")),
-               "n_scaffolds": body.get("n_scaffolds"), "date": datetime.date.today().isoformat()}
+               "n_scaffolds": body.get("n_scaffolds"), "n_scaffolds_alt": body.get("n_scaffolds_alt"),
+               "low_quality": bool(body.get("low_quality")), "definition": "2.1", "date": datetime.date.today().isoformat()}
         ln = body.get("line")
         if rec["no_crotch"] or not ln:
             if not (rec["no_crotch"] or rec["reject"]):
@@ -253,6 +284,8 @@ class App:
             rec["crotch_m"] = None
         else:
             rec.update(line_fields(int(ln["azimuth_deg"]), tuple(ln["p1"]), tuple(ln["p2"]), v.base))
+            dm = v.diameter(rec["crotch_m"])
+            rec["trunk_d_m"] = dm["d_m"]; rec["limit_r_m"] = dm.get("r_m"); rec["min_width_m"] = dm.get("min_width_m")
         with self.lock:
             self.labels[t] = rec
             save_labels(self.labels)
@@ -282,7 +315,7 @@ def make_handler(app):
                     self.send(200, PAGE.encode(), "text/html; charset=utf-8")
                 elif p == ["api", "trees"]:
                     self.js({"trees": app.trees, "start": app.start, "labels": {t: app.labels[t] for t in app.trees if t in app.labels},
-                             "height_rule": HEIGHT_RULE, "labels_file": str(OUT)})
+                             "height_rule": HEIGHT_RULE, "labels_file": str(OUT), "relabel": app.relabel})
                 elif len(p) == 4 and p[:2] == ["api", "tree"] and p[3] == "meta":
                     self.js(app.view(p[2]).meta())
                 elif len(p) == 4 and p[:2] == ["api", "tree"] and p[3] == "estimates":
@@ -292,6 +325,8 @@ def make_handler(app):
                     self.js(v.est)
                 elif len(p) == 4 and p[:2] == ["api", "tree"] and p[3] == "points3d.bin":
                     self.send(200, app.view(p[2]).points3d(), "application/octet-stream")
+                elif len(p) == 5 and p[:2] == ["api", "tree"] and p[3] == "diameter":
+                    self.js(app.view(p[2]).diameter(float(p[4])))
                 elif len(p) == 4 and p[:2] == ["api", "tree"] and p[3] == "skeleton3d":
                     self.js(app.view(p[2]).skeleton3d())
                 elif len(p) == 5 and p[:2] == ["api", "tree"] and p[3] == "panel":
@@ -344,13 +379,16 @@ PAGE = r"""<!doctype html>
 </style></head><body>
 <header>
   <h1 id="tree">…</h1><span id="progress" class="muted"></span>
-  <select id="jump" title="jump to any tree (✓ = labelled)" style="margin-left:12px"></select>
+  <select id="jump" title="jump to any tree (✓ = labelled, ✓✓ = labelled with the limit line)" style="margin-left:12px"></select>
   <div class="state" id="state"></div>
-  <div class="muted" style="font-size:12px">Scaffold = a limb leaving the trunk head with its own single-stem stretch of ≥ ~1 trunk diameter before dividing ·
-    limbs separating right at the trunk head count separately · a limb dividing later counts once · crotch = where the first limb starts to leave (line's low end) · details: reviews/README.md</div>
+  <div class="muted" style="font-size:12px">Crotch C = where the first limb starts to leave (line's low end) · D = trunk width 30–10 cm below C (bracket) ·
+    <b style="color:#e07000">limit = half-circle of radius R = max(D, 15 cm)</b> around the trunk head · a limb is a scaffold if it separates from the rest <b>inside the limit</b> (any direction) and is
+    <b>≥ max(D/3, 5 cm)</b> wide there (orange bar) · two limbs still joined at the limit = one scaffold · details: reviews/README.md</div>
   <div class="bar">
     <span class="muted">scaffolds:</span>
     <span id="scaf"></span>
+    <span class="muted">or:</span><span id="scafalt"></span>
+    <button id="lowq" title="too few points to separate the limbs: left out of tuning and scoring">low quality <kbd>q</kbd></button>
     <button id="near" title="a limb divides close to the one-trunk-diameter limit: the count could go either way">splits close to the limit <kbd>d</kbd></button>
     <button id="unsure">unsure <kbd>u</kbd></button>
     <button id="nocrotch">no clear crotch <kbd>x</kbd></button>
@@ -370,25 +408,35 @@ PAGE = r"""<!doctype html>
 </header>
 <div id="panels"></div>
 <div id="view3d"><div id="v3dhint">3D: drag to rotate, right-drag to pan, wheel to zoom ·
-  black disc = your crotch height · <b>k</b> skeleton by scaffold (brown trunk, one colour per counted scaffold, grey other wood)</div></div>
+  black disc = your crotch height · <b style="color:#e07000">orange dome = limit R</b> · <b>k</b> skeleton by scaffold (brown trunk, one colour per counted scaffold, grey other wood)</div></div>
 <script>
 const ESTC = {"fork (ours, 06)":"#d1495b","separation (cloud)":"#2e86ab","widening (cloud)":"#3aa66b","hybrid crotch":"#7b5ea7"};
-let trees=[], labels={}, i=0, meta=null, S=null, est=null, scale=1.0, show3d=false, showSkel=false;
+let relabel=false, trees=[], labels={}, i=0, meta=null, S=null, est=null, scale=1.0, show3d=false, showSkel=false;
 window.addEventListener("resize", ()=>{ if(meta){ build(); render(); } });
 const $ = id => document.getElementById(id);
 function fresh(t){ const L=labels[t]||{}; return {pts: L.line?[L.line.p1,L.line.p2]:[], panel: L.line?L.line.azimuth_deg:null,
-  unsure:!!L.unsure, no_crotch:!!L.no_crotch, reject:!!L.reject, near_split:!!L.near_split, n_scaffolds:(L.n_scaffolds??null), grey:false, showEst:false}; }
+  unsure:!!L.unsure, no_crotch:!!L.no_crotch, reject:!!L.reject, near_split:!!L.near_split, n_scaffolds:(L.n_scaffolds??null),
+  n_alt:(L.n_scaffolds_alt??null), low_quality:!!L.low_quality, altMode:false, D:null, dFor:null, grey:false, showEst:false}; }
+function lim3d(){ return (S.D && S.D.r_m) ? {r:S.D.r_m, z:S.D.crotch_m, xy:S.D.head_rel||[0,0]} : null; }
+function crotchZ(){ return S.pts.length===2 ? Math.min(S.pts[0][1],S.pts[1][1]) : (S.pts.length===1 ? S.pts[0][1] : null); }   // one click: preview
+async function ensureD(){                                  // measure D under the current crotch (once per height)
+  const c=crotchZ(); if(c===null){ S.D=null; S.dFor=null; return; }
+  const key=c.toFixed(3); if(S.dFor===key) return; S.dFor=key; const t=trees[i];
+  const r=await (await fetch(`/api/tree/${t}/diameter/${key}`)).json();
+  if(trees[i]!==t || S.dFor!==key) return; S.D=r; render();
+}
 function log(m){ $("log").textContent=m; }
 async function init(){
-  const r = await (await fetch("/api/trees")).json(); trees=r.trees; labels=r.labels;
+  const r = await (await fetch("/api/trees")).json(); trees=r.trees; labels=r.labels; relabel=!!r.relabel;
   const sc=$("scaf"); for(let k=1;k<=9;k++){ const b=document.createElement("button"); b.textContent=k; b.onclick=()=>setScaf(k); sc.appendChild(b); }
   const z=document.createElement("button"); z.textContent="?"; z.title="clear (0)"; z.onclick=()=>setScaf(null); sc.appendChild(z);
+  const sa=$("scafalt"); for(let k=1;k<=9;k++){ const b=document.createElement("button"); b.textContent=k; b.onclick=()=>{S.n_alt=(S.n_alt===k?null:k); render();}; sa.appendChild(b); }
   await load(r.start||0);
 }
 function fillJump(){
   const J=$("jump"); J.innerHTML="";
   trees.forEach((t,k)=>{ const o=document.createElement("option"); o.value=k;
-    const L=labels[t]; o.textContent=(L?(L.reject?"✗ ":"✓ "):"· ")+t; J.appendChild(o); });
+    const L=labels[t]; o.textContent=(L?(L.reject?"✗ ":(isV2(t)?"✓✓ ":"✓ ")):"· ")+t; J.appendChild(o); });
   J.value=i;
 }
 async function load(k){
@@ -396,7 +444,7 @@ async function load(k){
   $("tree").textContent=t; fillJump(); log("loading…");
   meta = await (await fetch(`/api/tree/${t}/meta`)).json();
   build(); render(); log("");
-  if(show3d && window.V3D) V3D.load(t, label3d());
+  if(show3d && window.V3D) V3D.load(t, label3d(), lim3d());
 }
 function label3d(){                                       // the drawn line in the tree frame (relative to the base axis)
   if(S.pts.length!==2 || S.panel===null) return null;
@@ -406,7 +454,7 @@ function label3d(){                                       // the drawn line in t
 function toggle3d(){
   show3d=!show3d; $("view3d").style.display=show3d?"block":"none"; $("b3d").classList.toggle("on",show3d);
   build(); render();
-  if(show3d){ if(!window.V3D){ log("3D viewer still loading (needs internet for three.js)…"); return; } V3D.load(trees[i], label3d()); V3D.skeleton(showSkel); }
+  if(show3d){ if(!window.V3D){ log("3D viewer still loading (needs internet for three.js)…"); return; } V3D.load(trees[i], label3d(), lim3d()); V3D.skeleton(showSkel); }
 }
 function toggleSkel(){ showSkel=!showSkel; $("bskel").classList.toggle("on",showSkel); if(show3d && window.V3D) V3D.skeleton(showSkel); }
 function u2x(u){ return (u-meta.u_min)/(meta.u_max-meta.u_min)*meta.width; }
@@ -444,7 +492,15 @@ function render(){
     st=`line ${lo.toFixed(2)}–${hi.toFixed(2)} m → crotch ${lo.toFixed(2)} m (low end)`; }
   else if(S.pts.length===1) st=`point at ${S.pts[0][1].toFixed(2)} m: f / enter = flat line there, or click a second point for a tilted line`;
   else st="click two points: the line where the trunk ends";
-  $("state").textContent = st + `   ·   scaffolds: ${S.n_scaffolds??"?"}` + (S.near_split?" (a division close to the limit)":"") + (S.unsure?"   ·   UNSURE":"");
+  ensureD();
+  let dtxt="";
+  if(S.D){ dtxt = S.D.d_m===null ? "   ·   D: not measurable ("+S.D.reason+")"
+      : `   ·   D = ${(S.D.d_m*100).toFixed(0)} cm → limit R ${(S.D.r_m*100).toFixed(0)} cm` + (S.D.r_m>S.D.d_m?" (15 cm floor)":"")
+        + `, min width ${(S.D.min_width_m*100).toFixed(0)} cm` + (S.D.suspect?`  ⚠ ${S.D.reason}`:""); }
+  $("state").textContent = st + dtxt + `   ·   scaffolds: ${S.n_scaffolds??"?"}` + (S.n_alt?` or ${S.n_alt}`:"") + (S.altMode?" (type the second count…)":"")
+    + (S.near_split?" (a division close to the limit)":"") + (S.low_quality?"   ·   LOW QUALITY":"") + (S.unsure?"   ·   UNSURE":"");
+  $("lowq").classList.toggle("on",S.low_quality);
+  [...$("scafalt").children].forEach((b,k)=>b.classList.toggle("on", S.n_alt===k+1));
   $("near").classList.toggle("on",S.near_split); $("reject").classList.toggle("on",S.reject);
   if(S.reject) $("state").textContent += "   ·   REJECT";
   $("unsure").classList.toggle("on",S.unsure); $("nocrotch").classList.toggle("on",S.no_crotch);
@@ -458,6 +514,20 @@ function render(){
     el("line",{x1:u2x(0),x2:u2x(0),y1:0,y2:meta.height,stroke:"#000","stroke-opacity":.08});
     if(S.showEst && est) for(const [n,z] of Object.entries(est)){ el("line",{x1:0,x2:meta.width,y1:z2y(z),y2:z2y(z),stroke:ESTC[n]||"#999","stroke-width":2,"stroke-opacity":.8});
       if(az===meta.azimuths[meta.azimuths.length-1]) el("text",{x:meta.width-6,y:z2y(z)-4,"text-anchor":"end","font-size":20,fill:ESTC[n]||"#999"}).textContent=`${n} ${(+z).toFixed(2)}`; }
+    if(S.D && S.D.d_m!==null && S.pts.length>=1){            // limit line C + D, the D bracket, the D/3 bar
+      const a=az*Math.PI/180, O="#e07000", D=S.D.d_m, R=S.D.r_m, W=S.D.min_width_m, C=S.D.crotch_m;
+      const uc=S.D.centre_rel?S.D.centre_rel[0]*Math.cos(a)+S.D.centre_rel[1]*Math.sin(a):0;
+      const uh=S.D.head_rel?S.D.head_rel[0]*Math.cos(a)+S.D.head_rel[1]*Math.sin(a):uc;
+      const rx=u2x(uh+R)-u2x(uh), ry=z2y(C)-z2y(C+R);          // the limit: half-circle of radius R around the trunk head
+      el("path",{d:`M ${u2x(uh-R)} ${z2y(C)} A ${rx} ${ry} 0 0 1 ${u2x(uh+R)} ${z2y(C)}`,fill:O,"fill-opacity":.07,stroke:O,"stroke-width":3,"stroke-dasharray":"14 8"});
+      el("text",{x:u2x(uh+R)+6,y:z2y(C+R*0.7),"font-size":20,fill:O,"font-weight":"bold"}).textContent=`R ${(R*100).toFixed(0)} cm`;
+      el("line",{x1:u2x(uh-W/2),x2:u2x(uh+W/2),y1:z2y(C+R)-8,y2:z2y(C+R)-8,stroke:O,"stroke-width":9});
+      el("text",{x:u2x(uh-W/2)-6,y:z2y(C+R)-2,"text-anchor":"end","font-size":18,fill:O}).textContent=`min ${(W*100).toFixed(0)} cm`;
+      const y=z2y(C-0.20), t=8;
+      el("line",{x1:u2x(uc-D/2),x2:u2x(uc+D/2),y1:y,y2:y,stroke:O,"stroke-width":3});
+      for(const e of [uc-D/2,uc+D/2]) el("line",{x1:u2x(e),x2:u2x(e),y1:y-t,y2:y+t,stroke:O,"stroke-width":3});
+      el("text",{x:u2x(uc+D/2)+6,y:y+7,"font-size":18,fill:O}).textContent=`D ${(D*100).toFixed(0)} cm`;
+    }
     if(S.pts.length && az===S.panel){
       if(S.pts.length===2) el("line",{x1:u2x(S.pts[0][0]),y1:z2y(S.pts[0][1]),x2:u2x(S.pts[1][0]),y2:z2y(S.pts[1][1]),stroke:"#111","stroke-width":4,"stroke-dasharray":S.unsure?"10 6":""});
       for(const p of S.pts) el("circle",{cx:u2x(p[0]),cy:z2y(p[1]),r:7,fill:"#111"});
@@ -466,13 +536,14 @@ function render(){
   }
 }
 function setScaf(k){ S.n_scaffolds=k; render(); }
-const _render=render; render=function(){ _render(); if(show3d && window.V3D) V3D.setLabel(label3d()); };
+const _render=render; render=function(){ _render(); if(show3d && window.V3D) V3D.setLabel(label3d(), lim3d()); };
 async function save(){
   const t=trees[i];
   if(S.pts.length===1) makeFlat();                       // one click + enter = flat line
   const hasLine = !S.no_crotch && S.pts.length===2;
   if(!hasLine && !S.no_crotch && !S.reject){ log("no line yet: click once (+ f/enter) or twice, x = no clear crotch, j = reject, s = skip"); return false; }
   const body={unsure:S.unsure, no_crotch:S.no_crotch, reject:S.reject, n_scaffolds:S.n_scaffolds, near_split:S.near_split,
+              n_scaffolds_alt:S.n_alt, low_quality:S.low_quality,
               line: hasLine?{azimuth_deg:S.panel, p1:S.pts[0], p2:S.pts[1]}:null};
   const r=await fetch(`/api/label/${t}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   if(!r.ok){ log("save FAILED: "+(await r.text())); return false; }
@@ -480,15 +551,18 @@ async function save(){
 }
 function makeFlat(){ if(S.pts.length!==1) return; const [u,z]=S.pts[0];
   S.pts=[[+(u-0.15).toFixed(4), z], [+(u+0.15).toFixed(4), z]]; render(); }
-async function next(){                                      // save, then the next UNlabelled tree (if any is left)
-  if(!(await save())) return;
-  let k=trees.findIndex((t,j)=>j>i && !labels[t]); if(k<0) k=trees.findIndex(t=>!labels[t]);
-  if(k<0){ render(); log("all trees labelled — fix any from the menu, or close the page"); } else load(k); }
+const isV2=t=>!!labels[t] && (labels[t].definition===2 || labels[t].definition==="2.1" || "trunk_d_m" in labels[t]);
+const doneNow=new Set();                                   // trees saved in this session
+async function next(){                                      // save, then the next tree not yet done in this session
+  if(!(await save())) return; doneNow.add(trees[i]);        // (unlabelled or labelled before: relabelling works too)
+  const todo=t=>!doneNow.has(t) && (relabel ? !isV2(t) : !labels[t]);   // --trees: not yet done by definition 2; else unlabelled
+  let k=trees.findIndex((t,j)=>j>i && todo(t)); if(k<0) k=trees.findIndex(todo);
+  if(k<0){ render(); log("every tree in this list saved in this session — fix any from the menu, or close the page"); } else load(k); }
 async function toggleEst(){ S.showEst=!S.showEst; if(S.showEst && !est){ log("computing estimates…"); est=await (await fetch(`/api/tree/${trees[i]}/estimates`)).json(); log(""); } render(); }
 $("save").onclick=next; $("flat").onclick=makeFlat; $("jump").onchange=ev=>load(+ev.target.value);
 $("reject").onclick=()=>{S.reject=!S.reject; render();}; $("skip").onclick=()=>load(i+1); $("back").onclick=()=>load(i-1);
 $("unsure").onclick=()=>{S.unsure=!S.unsure; render();}; $("near").onclick=()=>{S.near_split=!S.near_split; render();}; $("nocrotch").onclick=()=>{S.no_crotch=!S.no_crotch; if(S.no_crotch) S.pts=[]; render();};
-$("clear").onclick=()=>{S.pts=[]; render();}; $("grey").onclick=()=>{S.grey=!S.grey; build(); render();};
+$("clear").onclick=()=>{S.pts=[]; render();}; $("lowq").onclick=()=>{S.low_quality=!S.low_quality; render();}; $("grey").onclick=()=>{S.grey=!S.grey; build(); render();};
 $("est").onclick=toggleEst; $("b3d").onclick=toggle3d; $("bskel").onclick=toggleSkel; $("bigger").onclick=()=>{scale*=1.2; build(); render();}; $("smaller").onclick=()=>{scale/=1.2; build(); render();};
 document.addEventListener("keydown", ev=>{
   if(ev.ctrlKey||ev.metaKey||ev.altKey||ev.target.tagName==="SELECT") return; const k=ev.key;
@@ -496,6 +570,8 @@ document.addEventListener("keydown", ev=>{
   else if(k==="f") makeFlat(); else if(k==="j") $("reject").click();
   else if(k==="u") $("unsure").click(); else if(k==="d") $("near").click(); else if(k==="x") $("nocrotch").click(); else if(k==="r") $("clear").click();
   else if(k==="c") $("grey").click(); else if(k==="h") toggleEst(); else if(k==="v") toggle3d(); else if(k==="k") toggleSkel(); else if(k==="+"||k==="=") $("bigger").click(); else if(k==="-") $("smaller").click();
+  else if(k==="q") $("lowq").click(); else if(k==="o"){ S.altMode=!S.altMode; render(); }
+  else if(S.altMode && k>="0"&&k<="9"){ S.n_alt=(k==="0"?null:+k); S.altMode=false; render(); }
   else if(k>="1"&&k<="9") setScaf(+k); else if(k==="0") setScaf(null); else return;
   ev.preventDefault();
 });
@@ -516,7 +592,7 @@ const camera = new THREE.PerspectiveCamera(40, 1, 0.02, 100);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 const P = (x, y, z) => new THREE.Vector3(x, z, -y);          // tree frame (z up) -> three.js (y up)
-let cloud = null, skel = null, disc = null, line = null, tree = null, skelOn = false, crotchPipe = null;
+let limitDisc = null, cloud = null, skel = null, disc = null, line = null, tree = null, skelOn = false, crotchPipe = null;
 function draw() { renderer.render(scene, camera); }
 function resize() { const w = box.clientWidth, h = box.clientHeight; if (!w || !h) return;
   renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); draw(); }
@@ -524,7 +600,7 @@ new ResizeObserver(resize).observe(box);
 controls.addEventListener("change", draw);
 (function loop() { requestAnimationFrame(loop); if (controls.update()) draw(); })();
 function clear(o) { if (o) { scene.remove(o); o.traverse(c => { c.geometry?.dispose(); c.material?.dispose?.(); }); } }
-async function load(t, lbl) {
+async function load(t, lbl, limitZ) {
   tree = t; clear(cloud); clear(skel); skel = null;
   const buf = await (await fetch(`/api/tree/${t}/points3d.bin`)).arrayBuffer();
   if (t !== tree) return;
@@ -544,10 +620,17 @@ async function load(t, lbl) {
   const h = Math.min(zmax, 3.5);
   controls.target.set(0, h * 0.42, 0);
   camera.position.set(h * 0.78, h * 0.55, h * 0.78);
-  controls.update(); setLabel(lbl); if (skelOn) await skeleton(true); resize(); draw();
+  controls.update(); setLabel(lbl, limitZ); if (skelOn) await skeleton(true); resize(); draw();
 }
-function setLabel(lbl) {
-  clear(disc); clear(line); disc = line = null;
+function setLabel(lbl, limitZ) {
+  clear(disc); clear(line); clear(limitDisc); disc = line = limitDisc = null;
+  if (limitZ) {                                               // the limit: dome of radius R on the trunk head
+    const L = limitZ, g = new THREE.SphereGeometry(L.r, 32, 12, 0, 2 * Math.PI, 0, Math.PI / 2);
+    limitDisc = new THREE.Group();
+    limitDisc.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0xe07000, transparent: true, opacity: 0.10, side: THREE.DoubleSide, depthWrite: false })));
+    limitDisc.add(new THREE.LineSegments(new THREE.WireframeGeometry(g), new THREE.LineBasicMaterial({ color: 0xe07000, transparent: true, opacity: 0.6 })));
+    limitDisc.position.copy(P(L.xy[0], L.xy[1], L.z)); scene.add(limitDisc);
+  }
   if (lbl) {
     const z = Math.min(lbl[0][2], lbl[1][2]);                 // the standard trunk height: the line's low end
     disc = new THREE.Mesh(new THREE.CircleGeometry(0.7, 64), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false }));
@@ -573,10 +656,10 @@ async function skeleton(on) {
     g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
     skel = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false }));
     skel.renderOrder = 2; scene.add(skel);
-    document.getElementById("v3dhint").innerHTML = `3D: drag to rotate, right-drag to pan, wheel to zoom · black disc = your crotch height · ` +
+    document.getElementById("v3dhint").innerHTML = `3D: drag to rotate, right-drag to pan, wheel to zoom · black disc = your crotch height · <b style="color:#e07000">orange dome = limit R</b> · ` +
       `<b>skeleton</b>: pipeline counts <b>${s.n_scaffolds}</b> scaffolds (one colour each), brown trunk, grey other wood`;
   } else {
-    document.getElementById("v3dhint").innerHTML = "3D: drag to rotate, right-drag to pan, wheel to zoom · black disc = your crotch height · <b>k</b> skeleton by scaffold";
+    document.getElementById("v3dhint").innerHTML = "3D: drag to rotate, right-drag to pan, wheel to zoom · black disc = your crotch height · <b style=\"color:#e07000\">orange dome = limit R</b> · <b>k</b> skeleton by scaffold";
   }
   draw();
 }
@@ -605,6 +688,9 @@ def main():
     app = App(order, args.zmax)
     first = next((k for k, t in enumerate(order) if t not in labels), 0)
     app.start = 0 if args.redo else first
+    app.relabel = bool(args.trees)
+    if app.relabel and not args.redo:                       # relabelling: open at the first tree not yet done by definition 2
+        app.start = next((k for k, t in enumerate(order) if not is_v2(labels.get(t))), 0)
     n_new = sum(t not in labels for t in order)
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(app))
     print(f"{n_new} trees to label, {len(order) - n_new} already labelled (editable); labels -> {OUT}\nopen  http://127.0.0.1:{args.port}/  (Ctrl+C here to stop)",

@@ -17,27 +17,39 @@ Hand labels from `tools/label_crotch.py` (a local web page: four side views plus
 calibrate and score the pipeline's crotch and scaffold rules (`tools/eval_labels.py`); they are
 not verdicts and do not change validation.
 
-**Definitions** (written down on 2026-11-19; labels with an earlier `date` were made in 2D without
-them and may be relabelled):
+**Definitions** (version 2.1, 2026-11-24: measured, shown on screen while labelling. Version 1
+of 2026-11-19 said "about one trunk diameter", judged by eye; version 2 (same morning) used a flat
+line at crotch + D, too tight on slim trunks and blind to near-horizontal limbs, MIR1_T01):
 
-- **Crotch** (`crotch_m`): where the trunk ends, i.e. where the first limb starts to leave it.
+- **Crotch C** (`crotch_m`): where the trunk ends, i.e. where the first limb starts to leave it.
   Drawn as a line (two clicks, or one click + `f` for a flat line); the standard height is the
   line's **low end**. Everything below it is trunk.
-- **Scaffold** (`n_scaffolds`): a **primary limb**, one that leaves the trunk head at the crotch
-  and has its own **single-stem stretch of at least about one trunk diameter** before it divides.
-  - Limbs that separate right at the trunk head (no single-stem stretch between them) are
-    **separate scaffolds**, even if they share one blob of wood at the crotch and point in
-    similar directions. Example: a sparse tree where four limbs leave the same blob and each
-    becomes a strong branch = 4.
-  - A limb that runs as one stem for about a trunk diameter or more and then divides counts
-    **once**; its arms are secondary scaffolds. Example: two thick limbs that each divide into
-    two or three branches well above the trunk head = 2.
-  - Direction does not decide it; small shoots on the trunk (a minor share of the crown) are not
-    scaffolds.
-- **`near_split`** ("splits again close above"): the division of a limb is close to that
-  one-trunk-diameter limit, so the count could go either way. Count by the rule above and set
-  the flag; these trees are scored separately.
-- **`unsure`**: the scan is too poor to tell (sparse or noisy points at the crotch).
+- **Trunk diameter D** (`trunk_d_m`, measured by `pipeline/trunk_measures.py`, the same code the
+  pipeline uses): the cloud points from 30 cm to 10 cm below C, near the trunk axis, seen from
+  above, only the trunk piece (blobs of noise beside it are ignored); the width (5-95th percentile)
+  along the widest direction and along the one at right angles; D = their mean. Shown as an
+  orange bracket on the trunk. Above ~35 cm it is flagged: check it.
+- **Limit radius R** (`limit_r_m`) = **max(D, 15 cm)**. The 15 cm floor: at junctions the scan
+  smears points over ~10-15 cm whatever the tree size, so on slim trunks one diameter would fall
+  inside the blur. Shown as an orange half-circle of radius R around the trunk-head centre at
+  crotch height in the side views, a dome in 3D.
+- **Minimum width** (`min_width_m`) = **max(D/3, 5 cm)**: the orange bar on top of the limit.
+- **Separation of a limb**: where its points become their own piece with a visible gap to the rest.
+- **Scaffold** (`n_scaffolds`): a limb that
+  1. **separates from the rest inside the limit** (within R of the trunk head, in any direction:
+     a near-horizontal limb counts as much as an upright one); one that separates farther out is a
+     branch of what it grows from;
+  2. is **at least the minimum width** where it separates (thinner = a shoot);
+  3. two limbs leaving the trunk head together **and still joined at the limit** are **one**
+     scaffold that forks; joined only inside the limit = **two** scaffolds.
+  Direction does not decide it. No exceptions: a case the rule gets wrong means the rule changes.
+- **`n_scaffolds_alt`** ("or N", key `o` then a digit): a second acceptable count when the tree
+  honestly allows both (the view or the scan does not decide). Either scores as right.
+- **`near_split`** ("splits close to the limit"): a division is close to the limit line, so the
+  count could go either way (prefer giving the other count as "or N").
+- **`low_quality`** (key `q`): too few points to separate the limbs. Left out of tuning and
+  scoring: an error there says nothing about the method.
+- **`unsure`**: unsure for any other reason.
 
 Why one trunk diameter: it is the natural scale of the trunk head, and stage 6 (`06_qsm.py`)
 already uses it for its crotch zone, so labels and rule measure the same thing.

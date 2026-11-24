@@ -51,6 +51,9 @@ CLOUD_SPLIT_LIMIT = False     # off: the cloud separation fires far too low on s
 SCAFFOLD_RULE = "primary"     # "primary" (default since Nov 18): primary limbs off the main path (see label);
                               # "zone": limbs crossing the crotch-zone top (the rule before)
 SCAFFOLD_PRIMARY_DIAMETERS = 0.25  # T: primary limbs counted up to the fork + this many trunk diameters (labels)
+SCAFFOLD_SHARE_ZONE_M = None  # None: a limb's share = all its wood / the tree's; a number: only its wood up to the
+                              # crotch + this many metres, over the candidate limbs' wood there (initial zone only:
+                              # wood attached further up, right or wrong, does not change the count)
 TRUNK_RADIUS_TOL = 0.8        # T: in the zone the trunk follows the most vertical child at least this thick (vs thickest)
 ORDER_COLOURS = ["#5b3a1e", "#d1495b", "#2e86ab", "#3aa66b", "#edae49", "#7b5ea7", "#888888"]
 ORDER_NAMES = ["trunk", "order 1 (scaffolds + shoots on the trunk)", "order 2", "order 3", "order 4", "order 5", "order 6+"]
@@ -73,6 +76,28 @@ def _subtree_len(xyz, par, kids, root):
     for n in reversed(order):
         for c in kids[n]:
             sub[n] += sub[c] + np.linalg.norm(xyz[c] - xyz[n])
+    return sub
+
+
+def _clipped(a, b, zcut):
+    """Length of segment a-b below height zcut."""
+    L = float(np.linalg.norm(b - a)); lo, hi = sorted((a[2], b[2]))
+    if hi <= zcut:
+        return L
+    if lo >= zcut:
+        return 0.0
+    return L * (zcut - lo) / (hi - lo)
+
+
+def _subtree_len_below(xyz, par, kids, root, zcut):
+    """Like _subtree_len, counting only wood below zcut."""
+    sub = np.zeros(len(par))
+    stack, order = [root], []
+    while stack:
+        n = stack.pop(); order.append(n); stack.extend(kids[n])
+    for n in reversed(order):
+        for c in kids[n]:
+            sub[n] += sub[c] + _clipped(xyz[n], xyz[c], zcut)
     return sub
 
 
@@ -222,6 +247,15 @@ def label(sk, crotch_m=None):
             cur = main
         if main is not None:
             limbs.append(limb(main, cur))
+    if SCAFFOLD_SHARE_ZONE_M is not None and limbs:
+        zcut = top + SCAFFOLD_SHARE_ZONE_M
+        zl = _subtree_len_below(xyz, par, kids, root, zcut)
+        for l in limbs:
+            c = l["node"]; l["share_all"] = l["share"]
+            l["zone_len"] = float(zl[c] + _clipped(xyz[par[c]], xyz[c], zcut))
+        tot = sum(l["zone_len"] for l in limbs) or 1.0
+        for l in limbs:
+            l["share"] = l["zone_len"] / tot
     scaffolds = sorted((l for l in limbs if l["share"] >= MIN_SCAFFOLD_SHARE), key=lambda l: -l["share"])
     return order, qbranch, starts, {
         "crotch_zone_top_m": round(zone, 3), "crotch_height_m": round(top, 3), "crotch_source": source,
