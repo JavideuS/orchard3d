@@ -1,6 +1,6 @@
 """Hybrid QSM: our trunk and crotch, PyTLidar (TreeQSM) branches grafted on above the crotch.
 
-    python tools/treeqsm/hybrid.py [--trees MIR1_T07 ...] [--no-render]
+    python tools/treeqsm/hybrid.py [--trees MIR1_T07 ...] [--no-render] [--summary-only]
 
 Per tree:
   1. Ours (02_skeleton.json + the stage-6 rule) is kept up to the top of the crotch zone: the nodes
@@ -61,6 +61,27 @@ def measures(seg, cloud, kd):
             "cloud_explained": round(tc.explained(seg, cloud), 2)}
 
 
+def summary_rows(t, hy, m, cloud):
+    """hybrid_summary.csv rows of one tree: ours | PyTLidar smoothed | hybrid."""
+    kd = cKDTree(cloud); rows = []
+    ours = json.loads((tree_dir(t) / "06_qsm_tree.json").read_text())["metrics"]
+    tq = smooth.treeqsm_branches(PTL / t, 1, 0.10)
+    _, tq_rule, _, _ = compare.treeqsm_metrics(PTL / t)
+    o_seg, _ = tc.segments(t)
+    for name, seg, mm in (("ours", o_seg, ours), ("pytlidar_smooth", smooth.as_segments(tq), tq_rule),
+                          ("hybrid", graph_segments(hy["nodes"]), m)):
+        rows.append({"tree": t, "model": name, **measures(seg, cloud, kd),
+                     **{k: mm.get(k) for k in ("crotch_height_m", "n_scaffolds", "n_branches_order1", "max_order",
+                                               "length_order0_m", "length_order1_m", "length_order2_m",
+                                               "length_order3_m", "length_order4plus_m")}})
+    return rows
+
+
+def graft_row(t, stats):
+    return {"tree": t, **{k: v for k, v in stats.items() if k != "length_by_source_m"},
+            **{f"len_{k}_m": v for k, v in stats["length_by_source_m"].items()}}
+
+
 def graph_segments(nodes):
     xyz = np.array([n["xyz"] for n in nodes]); rad = np.array([n["radius"] for n in nodes])
     par = np.array([n["parent"] for n in nodes]); c = np.where(par >= 0)[0]
@@ -72,9 +93,21 @@ def main():
     ap.add_argument("--trees", nargs="+")
     ap.add_argument("--no-render", action="store_true")
     ap.add_argument("--no-geodesic", action="store_true", help="old behaviour: drop pieces instead of connecting them")
+    ap.add_argument("--summary-only", action="store_true",
+                    help="rebuild the two tables from the hybrids already in work/hybrid (no graft)")
     args = ap.parse_args()
     trees = args.trees or sorted(p.parent.name for p in PTL.glob("*/treeqsm_cylinders.csv"))
     rows, gstats = [], []
+    if args.summary_only:
+        for t in trees:
+            d = OUT / t
+            if not (d / "hybrid_skeleton.json").exists():
+                print(t, "no hybrid, skipped"); continue
+            cloud = np.asarray(o3d.io.read_point_cloud(str(tree_dir(t) / "01_clean.ply")).points)
+            qt = json.loads((d / "06_qsm_tree.json").read_text())
+            rows += summary_rows(t, json.loads((d / "hybrid_skeleton.json").read_text()), qt["metrics"], cloud)
+            gstats.append(graft_row(t, qt["graft"])); print(t, "summarised", flush=True)
+        trees = []
     for t in trees:
         w = tree_dir(t)
         sk = json.loads((w / "02_skeleton.json").read_text())
@@ -98,19 +131,7 @@ def main():
                    fmt=["%d", "%d"] + ["%.4f"] * 6 + ["%.4f", "%.4f", "%.4f", "%.6f", "%d"])
         em.write(d / "mesh_hybrid", *smooth.tube_mesh(smooth.our_branches(t, graph)))
 
-        kd = cKDTree(cloud)
-        ours = json.loads((w / "06_qsm_tree.json").read_text())["metrics"]
-        tq = smooth.treeqsm_branches(PTL / t, 1, 0.10)
-        _, tq_rule, _, _ = compare.treeqsm_metrics(PTL / t)
-        o_seg, _ = tc.segments(t)
-        for name, seg, mm in (("ours", o_seg, ours), ("pytlidar_smooth", smooth.as_segments(tq), tq_rule),
-                              ("hybrid", graph_segments(hy["nodes"]), m)):
-            rows.append({"tree": t, "model": name, **measures(seg, cloud, kd),
-                         **{k: mm.get(k) for k in ("crotch_height_m", "n_scaffolds", "n_branches_order1", "max_order",
-                                                   "length_order0_m", "length_order1_m", "length_order2_m",
-                                                   "length_order3_m", "length_order4plus_m")}})
-        gstats.append({"tree": t, **{k: v for k, v in stats.items() if k != "length_by_source_m"},
-                       **{f"len_{k}_m": v for k, v in stats["length_by_source_m"].items()}})
+        rows += summary_rows(t, hy, m, cloud); gstats.append(graft_row(t, stats))
         if not args.no_render:
             FIGS.mkdir(parents=True, exist_ok=True)
             subprocess.run(["blender", "-b", "--factory-startup", "--python", str(ROOT / "tools" / "render_glb.py"), "--",
@@ -119,7 +140,14 @@ def main():
                            check=True, capture_output=True)
         print(t, "done", flush=True)
     df, gs = pd.DataFrame(rows), pd.DataFrame(gstats)
-    df.to_csv(OUT / "hybrid_summary.csv", index=False); gs.to_csv(OUT / "graft_stats.csv", index=False)
+    if args.trees:                                   # a subset: replace its rows, keep the other trees
+        for name, new in (("hybrid_summary.csv", df), ("graft_stats.csv", gs)):
+            if (OUT / name).exists():
+                old = pd.read_csv(OUT / name); old = old[~old["tree"].isin(args.trees)]
+                new = pd.concat([old, new], ignore_index=True).sort_values("tree", kind="stable")
+            new.to_csv(OUT / name, index=False)
+    else:
+        df.to_csv(OUT / "hybrid_summary.csv", index=False); gs.to_csv(OUT / "graft_stats.csv", index=False)
     with pd.option_context("display.width", 250):
         print(gs.to_string(index=False)); print(df.to_string(index=False))
 
