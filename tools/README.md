@@ -20,6 +20,11 @@ Labels and the rules they score (see `reviews/README.md` for the definitions):
 | `hanging_figs.py` / `gravity_figs.py` | Hanging wood (validator rule) per tree / before-after images of a stage-2 change |
 | `flying_figs.py` | Flying pieces of the final meshes (from `check_mesh.py`) |
 | `render_glb.py`, `report_figures.py`, `export_work.py` | Mesh renders, report figures, a lean copy of `work/` for sharing |
+| `render_scene.py` | **Runs inside Blender.** 3D render of one tree: scan points (scan colours or grey) and the stage-2 skeleton as tubes, hanging wood in red; fixed orthographic scale so trees can be set side by side (`work/figs/render3d/`) |
+| `photo_trees.py <photo_dir> --plot <PLOT>` | Which trees each drone photo shows, from the photo's EXIF only (RTK pose, gimbal, DJI lens calibration); CSV + overlays in `work/photos/<PLOT>/` |
+| `photo_pose.py <photo_dir> --plot <PLOT> [--trees ...] [--overlay N]` | Refines each photo's gimbal angles so the main tree's scan points fall on a non-green tree mask (fixes the drifting gimbal yaw, up to ~6 deg); `photo_poses.csv` + EXIF/refined overlays in `work/photos/<PLOT>/` |
+| `photo_compare.py <photo_dir> [--trees ...] [--every N] [--views 4]` | Photo as ground truth (default: the showcase trees, `pipeline_paths.SHOWCASE_TREES`): scan / ours / PyTLidar / hybrid drawn with each photo's refined camera; silhouette recall / precision against the photo's tree mask, branch diameters measured in the photos vs each model; tables + report figures in `work/photos/<PLOT>/compare/` |
+| `quality_metric.py [--trees ...\|--plot P\|--all] [--fig]` | Quality metric (docs/quality_metric.md): coverage, support / invented wood, connected coverage, bridge plausibility and the fate of every scan point (joined well / badly / loose / dropped) for raw cloud, TreeQSM, PyTLidar, ours, hybrid; `work/metrics/quality/` |
 | `treeqsm/` | TreeQSM / PyTLidar runners and the comparison with our QSM (TreeQSM itself not included: GPLv3) |
 
 Typical use before committing a change to a stage:

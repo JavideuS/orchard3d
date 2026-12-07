@@ -29,6 +29,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / "work"
 GIVEN = "given"
+# The trees shown in the report and presentations (Dec 7): the four MIR3 trees Joao flew photo orbits
+# around (DJI_202602251123_005, docs/photo_analysis.md), so every model can be checked against the real
+# tree. All four have verdict usable. Order: T51 first (most visible fine wood, reference orbit).
+SHOWCASE_TREES = ["MIR3_T51", "MIR3_T16", "MIR3_T56", "MIR3_T11"]
 GIVEN_SOURCES = ROOT.parent / "Dataset" / "trees_unzipped" / "trees"
 
 
