@@ -1,4 +1,4 @@
-"""Quality metric: how much each model improves on the raw cloud (docs/quality_metric.md, metric v0).
+"""Quality metric: how much each model improves on the raw cloud (docs/quality_metric.md, metric v1).
 
     python tools/quality_metric.py [--trees MIR1_T07 ...] | --plot MIR2 | --all  [--methods ...] [--fig]
 
@@ -17,7 +17,11 @@ it computes
                    support rule) longer than LINK_M, followed across segment ends, checked for length
                    (> BRIDGE_MAX), kink (> KINK_MAX from the wood before) and radius inversion
                    (> RADIUS_INV x the radius before); a failed bridge makes everything beyond it
-                   joined badly, and so do hanging parts (validator rule); radius inversion on all wood
+                   joined badly, and so do hanging parts (validator rule) and U-turns (wood beyond a
+                   point where it turns back on itself, shape_checks.uturns); radius inversion on all wood.
+                   v1 (Dec 7, 2026): long bridges are counted (C2_long) but no longer make wood joined
+                   badly (LONG_IS_FAULT): BRIDGE_MAX is the current rule's own reach, and the user's visual
+                   check preferred long joins to the right limb (docs/quality_metric.md "Shape checks")
   D fate           each scan point: joined well | joined badly | loose | dropped. PCC = joined well.
                    Split by the point's raw fragment: base piece, near (reachable from it in hops
                    <= BRIDGE_MAX), far (not: the deterministic ceiling). gain_pp - loss_pp = PCC - PCC_raw:
@@ -47,12 +51,14 @@ import validate_trees as vt  # noqa: E402
 import hanging_figs as hf  # noqa: E402
 import twig_check as tc  # noqa: E402
 import smooth  # noqa: E402
+import shape_checks  # noqa: E402
 
 SURF_TOL = 0.02        # twig_check.explained
 SUPPORT_MIN = 0.5      # a segment with less point support is unsupported (twig_check: unsupported_len_m)
 LINK_M = vt.LINK_M     # raw fragments, 3 x 40 mm voxel
 JOIN_TOL = 0.02        # a model piece touches its parent within this (check_mesh.GAP_MM)
 BRIDGE_MAX = 0.5       # 02_skeleton.GRAV_GAP_M: the longest gap the gravity links bridge
+LONG_IS_FAULT = False  # v0: True (a bridge > BRIDGE_MAX made the wood beyond it joined badly)
 KINK_MAX = 90.0        # degrees from the direction of the wood before the bridge
 KINK_BEFORE_M = 0.2    # that direction: chord over this much wood before the bridge
 RADIUS_INV = 1.2       # radius beyond a join > this x the radius before it = inversion
@@ -68,7 +74,8 @@ DEFAULT_METHODS = ["raw", "pytlidar", "ours", "hybrid"]
 # Node 0 is the base root; other roots start loose pieces.
 
 def graph_model(nodes):
-    """06_qsm_graph / hybrid_skeleton nodes (one tree, edge radius = mean of its end radii, as hybrid.graph_segments)."""
+    """06_qsm_graph / hybrid_skeleton nodes (one tree, edge radius = mean of its end radii, as hybrid.graph_segments;
+    the first edge of a side branch takes the branch's own radius)."""
     idx = {n["id"]: i for i, n in enumerate(nodes)}
     xyz = np.array([n["xyz"] for n in nodes], float); rad = np.array([n["radius"] for n in nodes], float)
     par = np.array([idx[n["parent"]] if n["parent"] >= 0 else -1 for n in nodes])
@@ -77,7 +84,24 @@ def graph_model(nodes):
         perm = np.r_[root, np.delete(np.arange(len(nodes)), root)]; inv = np.argsort(perm)
         xyz, rad, par = xyz[perm], rad[perm], np.where(par[perm] >= 0, inv[np.maximum(par[perm], 0)], -1)
     er = np.where(par >= 0, 0.5 * (rad + rad[np.maximum(par, 0)]), 0.0)
-    return {"xyz": xyz, "par": par, "er": er, "wood": par >= 0}
+    side = side_starts(xyz, par)
+    er[side] = rad[side]                     # a side branch starts at its own radius, not the fork's...
+    inside = np.where(side, rad[np.maximum(par, 0)], 0.0)   # ...and its first fork radius of axis lies in the parent's wood
+    return {"xyz": xyz, "par": par, "er": er, "wood": par >= 0, "inside_r": inside}
+
+
+def side_starts(xyz, par):
+    """Child nodes that start a side branch: at each fork every child but the one carrying the longest subtree
+    (02b.split_branches' rule). Their first edge is the branch's own wood, so its radius is the child's."""
+    kids = children(par); sub = np.zeros(len(par)); order = topdown(par, kids)
+    for c in reversed(order):
+        if par[c] >= 0:
+            sub[par[c]] += sub[c] + np.linalg.norm(xyz[c] - xyz[par[c]])
+    out = np.zeros(len(par), bool)
+    for k in kids:
+        if len(k) >= 2:
+            out[k] = True; out[max(k, key=lambda c: sub[c] + np.linalg.norm(xyz[c] - xyz[par[c]]))] = False
+    return out
 
 
 def _seg_dist(p, a, b):
@@ -96,13 +120,32 @@ def cylinder_model(csv):
     xyz = np.empty((2 * n, 3)); xyz[0::2], xyz[1::2] = s, e
     par = np.full(2 * n, -1); er = np.zeros(2 * n); wood = np.zeros(2 * n, bool)
     par[1::2] = np.arange(0, 2 * n, 2); er[1::2] = r; wood[1::2] = True
-    gaps = []
+    gaps, attach = [], []
     for i in np.where(p >= 0)[0]:
         d, t = _seg_dist(s[i], s[p[i]], e[p[i]])
         gaps.append(d - r[p[i]] - r[i])
         if gaps[-1] <= JOIN_TOL:
             par[2 * i] = 2 * p[i] + (1 if t >= 0.5 else 0); er[2 * i] = r[i]
-    return {"xyz": xyz, "par": par, "er": er, "wood": wood, "join_gaps": np.array(gaps)}
+            attach.append((2 * i, 2 * p[i] + 1, t))
+    return {"xyz": xyz, "par": par, "er": er, "wood": wood, "join_gaps": np.array(gaps), "attach": attach}
+
+
+def shape_graph(M):
+    """The model graph for the shape checks. Cylinder models: a child is joined to its parent's nearer end,
+    which reads as the wood stepping back along the parent (a false U-turn); here it hangs from a node
+    inserted where it starts along the parent's axis. The first len(M["par"]) nodes are M's own."""
+    if not M.get("attach"):
+        return M["xyz"], M["par"]
+    xyz, par = list(M["xyz"]), M["par"].copy().tolist()
+    by_edge = {}
+    for c, end, t in M["attach"]:
+        by_edge.setdefault(end, []).append((t, c))
+    for end, lst in by_edge.items():
+        a, b = M["xyz"][par[end]], M["xyz"][end]; prev = par[end]
+        for t, c in sorted(lst):
+            xyz.append(a + t * (b - a)); par.append(prev); prev = len(par) - 1; par[c] = prev
+        par[end] = prev
+    return np.array(xyz), np.array(par)
 
 
 def smooth_model(branches):
@@ -243,7 +286,11 @@ def analyse(M, cloud, kd):
         k = max(2, int(L[i] / 0.01) + 1); f = np.linspace(0, 1, k)
         samples.append(a[i] + f[:, None] * (b[i] - a[i])); owner.append(np.full(k, i)); frac.append(f)
     samples, owner, frac = np.vstack(samples), np.concatenate(owner), np.concatenate(frac)
-    hit = kd.query(samples)[0] <= r[owner] + tc.TOL
+    rs = r[owner]
+    if "inside_r" in M:                                      # graph models: a side branch's axis inside the parent
+        ins = M["inside_r"][ed][owner]                       # is judged with the parent's radius (cylinder models
+        rs = np.where((ins > 0) & (frac * L[owner] <= ins), ins, rs)   # start their branches at its surface)
+    hit = kd.query(samples)[0] <= rs + tc.TOL
     starts = np.r_[0, np.flatnonzero(np.diff(owner)) + 1]
     sup = np.full(len(par), np.nan); sup[ed] = np.add.reduceat(hit, starts) / np.diff(np.r_[starts, len(owner)])
     supported = sup >= SUPPORT_MIN                           # nan (roots, joints) -> False
@@ -256,6 +303,8 @@ def analyse(M, cloud, kd):
     bad = np.zeros(len(par), bool)
     hang, _, _, _ = hf.hanging_nodes([{"xyz": xyz[i].tolist(), "parent": int(par[i])} for i in range(len(par))])
     bad |= hang                                              # C1: hanging parts (validator rule)
+    ut = shape_checks.uturn_summary(*shape_graph(M)); ut["beyond"] = ut["beyond"][:len(par)]
+    bad |= ut["beyond"]                                      # C5: wood beyond a U-turn
 
     def bridge(n, start, end, length, e0):
         before = wood_before(xyz, par, wood, e0, KINK_BEFORE_M) if par[e0] >= 0 else np.array([0, 0, 1.0])
@@ -269,7 +318,7 @@ def analyse(M, cloud, kd):
         bridges.append({"length_m": round(float(length), 3), "angle_deg": round(ang, 1),
                         "radius_ratio": round(ratio, 2) if np.isfinite(ratio) else None,
                         "z": round(float(end[2]), 2), **flags})
-        return any(flags.values())
+        return flags["kink"] or flags["radius"] or (LONG_IS_FAULT and flags["long"])
 
     pw = np.full(len(par), -1)                               # nearest wood edge at or above the base side
     for n in order:
@@ -323,10 +372,11 @@ def analyse(M, cloud, kd):
         "B2_loose_pieces": len(loose_roots),
         "B2_loose_len_m": round(float(L[~on_base[ed]].sum()), 2),
         "C_bridges": len(bridges),
-        "C_bridges_implausible": sum(any(x[k] for k in ("long", "kink", "radius")) for x in bridges),
+        "C_bridges_implausible": sum(x["kink"] or x["radius"] or (LONG_IS_FAULT and x["long"]) for x in bridges),
         "C2_long": sum(x["long"] for x in bridges), "C3_kink": sum(x["kink"] for x in bridges),
         "C4_radius": sum(x["radius"] for x in bridges),
         "C1_hanging_share": round(hang_len / max(base_len, 1e-9), 4),
+        "C5_uturns": ut["uturns"], "C5_uturn_share": round(float(L[ut["beyond"][ed]].sum() / max(L.sum(), 1e-9)), 4),
         "C4_radius_inversion_share": round(float(L[inv].sum() / max(L.sum(), 1e-9)), 4),
         "bad_len_m": round(float(L[on_base[ed] & bad[ed]].sum()), 2),
         "bridges": bridges,
@@ -358,7 +408,8 @@ def run_tree(t, methods, fig_dir=None):
            "reach_curve": {str(h): round(float((hop <= h + 1e-9).mean()), 4) for h in REACH_HOPS},
            "hop_q": {str(q): round(float(np.quantile(hop, q)), 3) for q in (0.9, 0.95, 0.99)},
            "params": {"SURF_TOL": SURF_TOL, "SUPPORT_MIN": SUPPORT_MIN, "SUPPORT_TOL": tc.TOL, "LINK_M": LINK_M,
-                      "JOIN_TOL": JOIN_TOL, "BRIDGE_MAX": BRIDGE_MAX, "KINK_MAX": KINK_MAX,
+                      "JOIN_TOL": JOIN_TOL, "BRIDGE_MAX": BRIDGE_MAX, "KINK_MAX": KINK_MAX, "LONG_IS_FAULT": LONG_IS_FAULT,
+                      "UTURN_SCALES_M": shape_checks.UTURN_SCALES_M, "UTURN_DEG": shape_checks.UTURN_DEG,
                       "KINK_BEFORE_M": KINK_BEFORE_M, "RADIUS_INV": RADIUS_INV},
            "methods": {}}
     fates = {}
@@ -418,7 +469,7 @@ def figure(t, cloud, fates, res, fig_dir):
 
 SUMMARY_COLS = ["PCC", "gain_pp", "loss_pp", "gain_far_pp", "invented_share", "invented_m", "A1_coverage", "A2_support", "B1_connected_coverage",
                 "B2_loose_pieces", "B2_loose_len_m", "D_well", "D_bad", "D_loose", "D_dropped",
-                "PCC_base", "PCC_near", "PCC_far", "C_bridges", "C_bridges_implausible", "C2_long", "C3_kink",
+                "PCC_base", "PCC_near", "PCC_far", "C_bridges", "C_bridges_implausible", "C2_long", "C3_kink", "C5_uturns", "C5_uturn_share",
                 "C4_radius", "C1_hanging_share", "C4_radius_inversion_share", "length_m", "unsupported_len_m"]
 
 

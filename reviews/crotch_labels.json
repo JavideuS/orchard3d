@@ -645,7 +645,7 @@
  "MIR2_T062": {
   "unsure": true,
   "no_crotch": false,
-  "reject": false,
+  "reject": true,
   "near_split": false,
   "n_scaffolds": 3,
   "n_scaffolds_alt": null,
@@ -679,7 +679,8 @@
   "crotch_m": 0.879,
   "trunk_d_m": 0.369,
   "limit_r_m": 0.369,
-  "min_width_m": 0.123
+  "min_width_m": 0.123,
+  "note": "double trunk from drone misregistration: not a scoring case (Dec 8, from the skeleton chat's notes)"
  },
  "MIR2_T068": {
   "unsure": false,

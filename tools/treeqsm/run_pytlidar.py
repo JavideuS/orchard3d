@@ -10,6 +10,8 @@ indices, 0 = none), so compare.py, twig_check.py and smooth.py read them unchang
 Per tree: define_input gives 2 x 2 x 2 patch sizes, every combination runs NREP times, and the
 optimum is chosen as in select_optimum('all_mean_dis'): the parameter set with the smallest mean
 point-to-cylinder distance averaged over its repeats, then its best single model.
+--points/--params-from/--out: one model with fixed parameters on another cloud (the controlled cuts of
+tools/scorecard.py).
 PyTLidar pins numba, so it lives in its own environment (~/.venvs/pytlidar), not in urjc.
 """
 import argparse
@@ -85,13 +87,34 @@ def run_tree(t, nrep):
     return t, len(P), len(models), sum(secs)
 
 
+def run_fixed(points, params_file, out):
+    """One model with a tree's chosen parameters (its treeqsm_inputs.txt) on another cloud, e.g. a
+    controlled cut (tools/scorecard.py cuts). Writes treeqsm_cylinders.csv etc. to out."""
+    from PyTLidar import build_inputs, run_qsm
+    P = np.loadtxt(points)
+    inp = build_inputs(P, n_patchdiam=(1, 1, 1), names=["cut"], savemat=0, savetxt=0, plot=0, disp=0, savepdf=0)[0]
+    for line in Path(params_file).read_text().splitlines():
+        k, v = line.split()
+        inp[k] = np.array([float(v)]) if k.startswith("Patch") else [float(v)]
+    inp["model"] = 1
+    out = Path(out); out.mkdir(parents=True, exist_ok=True)
+    ms, _ = run_qsm(P, inp, results_dir=str(out))
+    write_model(out, ms[0])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--trees", nargs="+")
+    ap.add_argument("--points", help="with --params-from and --out: one model on this cloud (N x 3 text)")
+    ap.add_argument("--params-from", help="a treeqsm_inputs.txt")
+    ap.add_argument("--out")
     ap.add_argument("--nrep", type=int, default=3)
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--redo", action="store_true", help="rerun trees that already have a model")
     args = ap.parse_args()
+    if args.points:
+        run_fixed(args.points, args.params_from, args.out)
+        return
     trees = args.trees or sorted(p.parent.name for p in SRC.glob("*/points.txt"))
     if not args.redo:
         trees = [t for t in trees if not (OUT / t / "treeqsm_cylinders.csv").exists()]

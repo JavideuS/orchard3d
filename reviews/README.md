@@ -43,6 +43,13 @@ line at crotch + D, too tight on slim trunks and blind to near-horizontal limbs,
   3. two limbs leaving the trunk head together **and still joined at the limit** are **one**
      scaffold that forks; joined only inside the limit = **two** scaffolds.
   Direction does not decide it. No exceptions: a case the rule gets wrong means the rule changes.
+- **Frozen** (2026-12-07): version 2.1 is final for scoring. Further changes were judged on the
+  trees where labels and pipeline disagree, which would fit the labels to the method. A limit
+  centred on the drawn line was tried and dropped: it made the count depend on where you click.
+  The centre stays the trunk measured below C, on purpose: the wood just above C leans toward
+  the larger limb (on 15 of the 31 relabelled trees it is off by more than 0.25 R; MIR2_T025),
+  so a centre measured there would follow the limbs being counted. Where that makes a count
+  borderline, give the other count as "or N".
 - **`n_scaffolds_alt`** ("or N", key `o` then a digit): a second acceptable count when the tree
   honestly allows both (the view or the scan does not decide). Either scores as right.
 - **`near_split`** ("splits close to the limit"): a division is close to the limit line, so the

@@ -1,7 +1,9 @@
 """Phase 2 (steps 6-8): clean the raw skeleton, split it into branches, resample.
 
 Steps:
-  0. Remove false links: long segments with little cloud along them (gap bridges).
+  0. Remove false links: long segments with little cloud along them (gap bridges), with their subtree
+     if it is short; kept when the scan-free run is within the scan's own link distance and the join is
+     plausible (no turn back, no radius inversion, no hanging).
      Remove "diamonds": branches running alongside another branch (close in
      3D but far along the tree), and short stubs leaving the trunk near the ground.
   1. Prune short tip stubs (halo noise), a few passes.
@@ -11,10 +13,14 @@ Steps:
   3. Radii per branch: re-estimate slices next to forks from their neighbours
      (they span several limbs), Gaussian smoothing over arc length, best-fit
      never-thickening taper (isotonic regression), capped at the parent's fork radius.
+     Thin wood (< GL_THICK_M), whose measured radius is the scan's floor, takes the pipe model:
+     radius ~ growth length ^ 0.5 (cross-section proportional to the wood carried), with the factor
+     fitted on the tree's own thick wood; never thicker than measured.
   5. Trunk profile: the real trunk outline (24 directions per level, smoothed), up to the crotch.
      If the trunk line runs systematically outside it, the line is snapped onto its centre.
   4. Resample: keep forks and tips, drop in-between nodes closer than
-     clamp(3 x radius, min, max) to the last kept node.
+     clamp(3 x radius, min, max) to the last kept node. Each side branch gets a start node at the
+     parent's surface with its own radius (else its first edge is a cone from the parent's radius).
 
 Usage:
     python pipeline/02b_clean_skeleton.py work/<Tree_ID> [--plot]
@@ -46,7 +52,13 @@ BASAL_MAX_LEN_M = 0.50   # ...and shorter than this are basal stubs (debris, fla
 BRIDGE_MIN_LEN_M = 0.12  # segments at least this long are checked against the cloud...
 BRIDGE_MIN_SUPPORT = 0.5  # ...and are false links (gap bridges through air) below this support...
 BRIDGE_TOL_M = 0.02      # (a sample is supported if a cloud point lies within radius + this)
-BRIDGE_MAX_SUBTREE_M = 0.6  # ...their subtree is removed if no longer than this (else kept, counted)
+BRIDGE_MAX_SUBTREE_M = 0.6  # ...their subtree is removed if no longer than this (else kept, counted)...
+BRIDGE_GAP_OK_M = 3 * 0.04 + BRIDGE_TOL_M  # ...unless the scan-free run is within the scan's own link distance
+                         # (02_skeleton: 3 x 40 mm voxel, + one sample) and the join is plausible:
+BRIDGE_KINK_MAX_DEG = 90.0  # not turning back on the wood before it (quality_metric.KINK_MAX)
+BRIDGE_RADIUS_INV = 1.2     # not thicker than its parent (quality_metric.RADIUS_INV)
+BRIDGE_BELOW_SHARE = 0.5    # not hanging: less than this share of its wood below the join (validate_trees.HANG_BELOW_SHARE;
+                            # "below" = more than BRIDGE_TOL_M under it, so level wood is not hanging)
 TRUNK_LEVEL_M = 0.04     # trunk profile: one outline every this much height
 TRUNK_ANGLES = 24        # directions per outline
 TRUNK_GRID_M = 0.02      # 2D grid cell for splitting a level into connected pieces
@@ -65,6 +77,11 @@ TRUNK_MAX_Z_M = 2.0      # safety stop
 RADIUS_SIGMA_M = 0.08    # Gaussian smoothing of radius along each branch (arc length)
 FORK_EXCLUDE_FACTOR = 1.5  # slices within this x radius of a fork are re-estimated from neighbours
 MIN_RADIUS_M = 0.003
+GL_THICK_M = 0.02        # wood at least this thick: the scan measures its radius (kept as measured)...
+GL_THIN_M = 0.01         # ...below this the measured radius is the scan's floor (~7 mm whatever the twig):
+GL_EXPONENT = 0.5        # thin wood takes the pipe model, radius = a x growth length ^ this (cross-section
+                         # proportional to the wood it carries), a fitted on the tree's own thick wood; blended between
+GL_TIP_M = 0.02          # a tip carries its own few cm of wood
 SPACING_RADIUS_FACTOR = 3.0
 MIN_SPACING_M = 0.04
 MAX_SPACING_M = 0.20
@@ -163,11 +180,35 @@ def remove_parallel(xyz, radius, parent, alive):
     return n_branches, int(deleted.sum())
 
 
+def plausible_short_link(xyz, radius, parent, c, sub, supported, length):
+    """A weakly supported link that the scan itself would join: its longest scan-free run is within the scan's
+    link distance, it does not turn back on the wood before it, is not thicker than its parent and its wood
+    does not hang below the join."""
+    p = parent[c]
+    run = best = 0
+    for s in supported:
+        run = 0 if s else run + 1
+        best = max(best, run)
+    if best * length / (len(supported) - 1) > BRIDGE_GAP_OK_M:
+        return False
+    if parent[p] >= 0:
+        u, v = xyz[p] - xyz[parent[p]], xyz[c] - xyz[p]
+        cos = np.dot(u, v) / (np.linalg.norm(u) * np.linalg.norm(v) + 1e-12)
+        if np.degrees(np.arccos(np.clip(cos, -1, 1))) > BRIDGE_KINK_MAX_DEG:
+            return False
+    if radius[c] > BRIDGE_RADIUS_INV * radius[p]:
+        return False
+    seg = np.array([edge_len(xyz, parent, i) for i in sub])
+    mid = 0.5 * (xyz[sub, 2] + xyz[parent[sub], 2])
+    return seg[mid < xyz[p, 2] - BRIDGE_TOL_M].sum() < BRIDGE_BELOW_SHARE * seg.sum()
+
+
 def remove_bridges(xyz, radius, parent, alive, ref_kd):
     """Long straight segments with little cloud along them are links drawn across gaps
-    through empty air. Remove them with their (small) subtree."""
+    through empty air. Remove them with their (small) subtree, unless the gap is one the
+    scan itself links and the join is plausible."""
     ch = children_of(parent)
-    removed, kept_big = 0, 0
+    removed, kept_big, kept_short = 0, 0, 0
     for c in np.where(parent >= 0)[0]:
         if not alive[c]:
             continue
@@ -177,16 +218,19 @@ def remove_bridges(xyz, radius, parent, alive, ref_kd):
             continue
         t = np.linspace(0, 1, max(2, int(length / 0.02) + 1))[:, None]
         hits = ref_kd.query_ball_point(a * (1 - t) + b * t, max(radius[c], 0.005) + BRIDGE_TOL_M)
-        if np.mean([len(h) > 0 for h in hits]) >= BRIDGE_MIN_SUPPORT:
+        supported = np.array([len(h) > 0 for h in hits])
+        if supported.mean() >= BRIDGE_MIN_SUPPORT:
             continue
         sub = subtree(ch, c)
         sub_len = length + sum(edge_len(xyz, parent, i) for i in sub[1:])
-        if sub_len <= BRIDGE_MAX_SUBTREE_M:
+        if sub_len > BRIDGE_MAX_SUBTREE_M:
+            kept_big += 1
+        elif plausible_short_link(xyz, radius, parent, c, sub, supported, length):
+            kept_short += 1
+        else:
             alive[sub] = False
             removed += 1
-        else:
-            kept_big += 1
-    return removed, kept_big
+    return removed, kept_big, kept_short
 
 
 def trunk_profile(xyz, ref_pts, branches):
@@ -388,6 +432,52 @@ def clean_radii(xyz, radius, parent, branches):
     return r
 
 
+def growth_length(xyz, parent):
+    """Length of wood each node carries: its subtree, measured along the edges."""
+    gl = np.zeros(len(parent))
+    for c in reversed(topo_order(parent)):
+        if parent[c] >= 0:
+            gl[parent[c]] += gl[c] + edge_len(xyz, parent, c)
+    return gl + GL_TIP_M
+
+
+def pipe_model_radii(xyz, radius, parent):
+    """Thin wood below the scan's floor takes the pipe model (growth length), never thicker than measured.
+    The factor comes from this tree's thick wood; wood between GL_THIN_M and GL_THICK_M is blended.
+    Returns the radii and the fitted factor (None if the tree has too little thick wood)."""
+    gl = growth_length(xyz, parent)
+    thick = radius >= GL_THICK_M
+    if thick.sum() < 5:
+        return radius, None
+    log_a = float(np.median(np.log(radius[thick]) - GL_EXPONENT * np.log(gl[thick])))
+    model = np.maximum(np.exp(log_a) * gl ** GL_EXPONENT, MIN_RADIUS_M)
+    w = np.clip((radius - GL_THIN_M) / (GL_THICK_M - GL_THIN_M), 0, 1)
+    r = w * radius + (1 - w) * np.minimum(radius, model)
+    for n in topo_order(parent):                  # keep the never-thickening rule across forks
+        if parent[n] >= 0:
+            r[n] = min(r[n], r[parent[n]])
+    return r, float(np.exp(log_a))
+
+
+def branch_start_nodes(xyz, radius, parent):
+    """A side branch starts at its own radius: on its first edge, add a node at the parent's surface (one fork
+    radius from the fork) with the branch's radius. Without it the first edge is a cone from the parent's full
+    radius (mesh, volume). Skipped where the first node already lies within 1.5 fork radii."""
+    _, branches = split_branches(xyz, parent)
+    new_xyz, new_r, new_par = [xyz], [radius], parent.copy()
+    n = len(parent)
+    for b in branches:
+        if b["parent"] < 0 or len(b["nodes"]) < 2:
+            continue
+        f, c = b["nodes"][0], b["nodes"][1]
+        d, L = radius[f], np.linalg.norm(xyz[c] - xyz[f])
+        if L <= 1.5 * d:
+            continue
+        new_xyz.append((xyz[f] + d / L * (xyz[c] - xyz[f]))[None]); new_r.append([radius[c]])
+        new_par = np.append(new_par, f); new_par[c] = n; n += 1
+    return np.vstack(new_xyz), np.concatenate(new_r), new_par
+
+
 def resample(xyz, radius, parent, branches):
     keep = np.zeros(len(parent), dtype=bool)
     ch = children_of(parent)
@@ -447,7 +537,7 @@ def main():
 
     ref_kd = cKDTree(np.asarray(o3d.io.read_point_cloud(str(args.work_dir / args.ref)).points))
     alive = np.ones(n_raw, dtype=bool)
-    bridges_removed, bridges_kept = remove_bridges(xyz, radius, parent, alive, ref_kd)
+    bridges_removed, bridges_kept, bridges_kept_short = remove_bridges(xyz, radius, parent, alive, ref_kd)
     xyz, radius, parent = compact(xyz, radius, parent, alive)
     alive = np.ones(len(parent), dtype=bool)
     parallel_branches, parallel_nodes = remove_parallel(xyz, radius, parent, alive)
@@ -461,12 +551,16 @@ def main():
 
     _, branches = split_branches(xyz, parent)
     radius = clean_radii(xyz, radius, parent, branches)
+    pipe_r, pipe_factor = pipe_model_radii(xyz, radius, parent)
 
-    keep, parent = resample(xyz, radius, parent, branches)
-    xyz, radius, parent = compact(xyz, radius, parent, keep)
+    keep, parent = resample(xyz, radius, parent, branches)   # spacing from the measured radius, so node density
+    xyz, radius, parent = compact(xyz, pipe_r, parent, keep)  # (and the skeleton's shape) does not follow the model
     branch_of, branches = split_branches(xyz, parent)  # re-split on the resampled graph
     trunk = trunk_profile(xyz, ref_kd.data, branches)
     xyz, trunk_snapped = snap_trunk_to_profile(xyz, radius, branches, trunk)
+    n_before = len(parent)
+    xyz, radius, parent = branch_start_nodes(xyz, radius, parent)   # after the snap: at the final fork
+    branch_of, branches = split_branches(xyz, parent)
 
     order = topo_order(parent)
     depth_of_node = np.array([branches[b]["depth"] for b in branch_of])
@@ -476,7 +570,8 @@ def main():
     edges = np.array([edge_len(xyz, parent, c) for c in range(len(parent)) if parent[c] >= 0])
 
     stats = {
-        "raw_nodes": n_raw, "bridges": {"removed": bridges_removed, "kept_big_subtree": bridges_kept},
+        "raw_nodes": n_raw, "bridges": {"removed": bridges_removed, "kept_big_subtree": bridges_kept,
+                                         "kept_scan_link": bridges_kept_short},
         "parallel_removed": {"branches": parallel_branches, "nodes": parallel_nodes},
         "basal_stubs_removed": basal, "stub_nodes_removed": int(stub_nodes), "nodes": len(parent),
         "edges": int(len(edges)), "roots": int((parent < 0).sum()), "branches": len(branches),
@@ -485,6 +580,8 @@ def main():
         "edge_m": {"median": round(float(np.median(edges)), 3), "max": round(float(edges.max()), 3)},
         "radius_m": {"trunk_base": round(float(radius[order[0]]), 3),
                      "median": round(float(np.median(radius)), 4), "max": round(float(radius.max()), 3)},
+        "branch_start_nodes": len(parent) - n_before,
+        "pipe_model_factor": round(pipe_factor, 4) if pipe_factor else None,
         **({"trunk_line_snapped_nodes": trunk_snapped} if trunk_snapped else {}),
         "trunk_profile": {"levels": len(trunk["z"]) if trunk else 0,
                           "top_z_m": trunk["z"][-1] if trunk else None,
@@ -496,6 +593,7 @@ def main():
     out = {
         "source": "02_skeleton_raw.json",
         "params": {"min_stub_m": MIN_STUB_M, "radius_sigma_m": RADIUS_SIGMA_M, "fork_exclude_factor": FORK_EXCLUDE_FACTOR,
+                   "pipe_model": {"thick_m": GL_THICK_M, "thin_m": GL_THIN_M, "exponent": GL_EXPONENT},
                    "spacing": [SPACING_RADIUS_FACTOR, MIN_SPACING_M, MAX_SPACING_M]},
         "stats": stats,
         "nodes": [{"id": int(i), "xyz": xyz[i].round(4).tolist(), "radius": round(float(radius[i]), 4),

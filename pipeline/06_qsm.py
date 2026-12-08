@@ -433,7 +433,8 @@ def tree_metrics(sk, order, starts, info, cloud, meta, validation):
     m["max_order"] = int(order.max())
 
     # volume: frustum per edge; the trunk below the outline top from the outline instead
-    r0, r1 = rad[par[child]], rad[child]
+    side = np.array([n["branch_id"] for n in nodes])[child] != np.array([n["branch_id"] for n in nodes])[par[child]]
+    r0, r1 = np.where(side, rad[child], rad[par[child]]), rad[child]   # a side branch starts at its own radius
     vol = np.pi * elen * (r0 ** 2 + r0 * r1 + r1 ** 2) / 3
     in_outline = (o_c == 0) & (xyz[child][:, 2] <= outline_top) if outline_top else np.zeros(len(child), bool)
     vol_trunk = trunk_outline_vol + float(vol[(o_c == 0) & ~in_outline].sum())

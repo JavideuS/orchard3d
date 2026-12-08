@@ -5,8 +5,12 @@ Method (Verroust & Lazarus 2000, as used by TreeQSM):
      (photogrammetry gaps in thin twigs) are chained together: a minimum spanning tree
      over the pieces, where a link costs its gap, more when it runs across the branch
      direction at its ends. So a dotted twig becomes a chain of short links instead of
-     a fan of long straight ones to the trunk ("--bridge main": old rule, every piece
-     straight to the largest one).
+     a fan of long straight ones to the trunk ("--bridge chain", the default until Dec 8;
+     "--bridge main": older rule, every piece straight to the largest one). Default since Dec 8,
+     "--bridge route" (route_links): a limb piece joins where its whole route from the base is
+     shortest (wood + ROUTE_PENALTY x gap), not at its nearest point; crumbs keep the chain links.
+     Controlled cuts: right limb 61% vs 45%; where the two disagree, route links are right 87%
+     (docs/quality_metric.md, "Route links", "How good is the visual check?").
   2. Trunk base = the largest connected patch of the lowest slice (drops
      ground debris). Geodesic distance from all of its points. Gravity links (gravity_links):
      a part whose shortest path comes DOWN from the crown (a limb reached from above through a
@@ -23,7 +27,7 @@ Method (Verroust & Lazarus 2000, as used by TreeQSM):
 
 Usage:
     python pipeline/02_skeleton.py work/<Tree_ID> [--cloud 01_voxel40mm.ply]
-        [--smooth-iters 3] [--no-merge] [--bridge chain|main] [--out 02_skeleton_raw] [--plot]
+        [--smooth-iters 3] [--no-merge] [--bridge route|chain|main] [--out 02_skeleton_raw] [--plot]
 
 Writes into the work dir:
     <out>.json    nodes {id, xyz, radius, parent, level, n_points}
@@ -64,6 +68,11 @@ GRAV_BOTTOM_M = 0.05      # links start from the lowest points of a hanging part
 GRAV_RISE_M = 0.05        # ...and never go up by more than this
 GRAV_MIN_POINTS = 20      # hanging parts smaller than this (~0.8 m of thin limb) are droop, not limbs: ignored (MIR3_T48)
 GRAV_ROUNDS = 3
+ROUTE_PENALTY = GRAV_PENALTY  # route links (--bridge route): a link costs this x its gap (2: best on controlled cuts)
+ROUTE_CELL_M = 0.1        # each limb piece is offered one link per cell of this size of other wood...
+ROUTE_MAX_LINKS = 400     # ...at most this many (the nearest)...
+ROUTE_SLACK_M = 0.5       # ...at most this longer than its nearest link (longer: crumb chains pulled down)
+ROUTE_MIN_POINTS = GRAV_MIN_POINTS  # pieces smaller than this are crumbs: chain links
 
 
 def load_points(path):
@@ -141,6 +150,64 @@ def chain_components(pts, rows, cols, d):
         rows, cols, d, extra = bridge_components(pts, rows, cols, d)
         linked += extra
     return rows, cols, d, linked
+
+
+def route_links(pts, rows, cols, d):
+    """--bridge route: each limb piece (>= ROUTE_MIN_POINTS) joins where its whole route from the base is
+    shortest, not at its nearest point. It is offered a link to every ROUTE_CELL_M cell of other wood within
+    BRIDGE_SEARCH_M and at most ROUTE_SLACK_M longer than its nearest link, each costing ROUTE_PENALTY x the
+    gap and usable only INTO the piece; a directed shortest-path search from the trunk base chooses. The
+    piece keeps the one link it was entered by (weight = gap), so the result has the shape of the chain links
+    and no piece becomes a shortcut between two others. Crumbs and pieces with nothing in reach: chain links.
+    Why: where the scan misses a stretch of limb, the part above is often nearer to another limb than to its
+    own stump; the stump is reached straight up the tree, the other limb only after a detour through the
+    crown. Controlled cuts on 46 dense trees: right route 61% vs 45% (chain + gravity links), Dec 7
+    (tools/classical_limit.py, docs/quality_metric.md "Route links")."""
+    n = len(pts)
+    g = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
+    n_comp, labels = connected_components(g, directed=False)
+    if n_comp == 1:
+        return rows, cols, d, 0
+    size = np.bincount(labels); big = size.argmax()
+    lr, lc, lg = [], [], []                                   # offered links: wood lr -> piece point lc
+    limbs = [a for a in np.flatnonzero(size >= ROUTE_MIN_POINTS) if a != big]
+    for a in limbs:
+        m = np.flatnonzero(labels == a)
+        lo, hi = pts[m].min(0) - BRIDGE_SEARCH_M, pts[m].max(0) + BRIDGE_SEARCH_M
+        cand = np.flatnonzero(np.all((pts >= lo) & (pts <= hi), axis=1) & (labels != a))
+        if not len(cand):
+            continue
+        gap, j = cKDTree(pts[m]).query(pts[cand], distance_upper_bound=BRIDGE_SEARCH_M)
+        ok = np.isfinite(gap)
+        if not ok.any():
+            continue
+        ok &= gap <= gap[ok].min() + ROUTE_SLACK_M
+        cand, gap, j = cand[ok], gap[ok], j[ok]
+        cell = np.floor(pts[cand] / ROUTE_CELL_M).astype(int)
+        order = np.lexsort((gap, cell[:, 2], cell[:, 1], cell[:, 0]))
+        first = np.ones(len(order), bool); cs = cell[order]; first[1:] = np.any(cs[1:] != cs[:-1], axis=1)
+        sel = order[first]; sel = sel[np.argsort(gap[sel])][:ROUTE_MAX_LINKS]
+        lr += list(cand[sel]); lc += list(m[j[sel]]); lg += list(np.maximum(gap[sel], 1e-3))
+    linked = 0
+    if lr:
+        lr, lc, lg = np.array(lr, int), np.array(lc, int), np.array(lg)
+        gk = coo_matrix((d, (rows, cols)), shape=(n, n)).tocsr(); gk = gk.maximum(gk.T)
+        base, _ = trunk_base(pts, gk.tocoo())
+        gd = (gk + coo_matrix((ROUTE_PENALTY * lg, (lr, lc)), shape=(n, n)).tocsr()).tocsr()
+        dist, pred = dijkstra(gd, directed=True, indices=base, min_only=True, return_predecessors=True)[:2]
+        link_gap = {(int(r), int(c)): float(x) for r, c, x in zip(lr, lc, lg)}
+        new_r, new_c, new_d = [], [], []
+        for a in limbs:
+            m = np.flatnonzero((labels == a) & np.isfinite(dist))
+            entered = m[(pred[m] >= 0) & (labels[np.maximum(pred[m], 0)] != a)]
+            if not len(entered):
+                continue
+            e = entered[np.argmin(dist[entered])]          # the piece's first point reached from outside it
+            new_r.append(int(pred[e])); new_c.append(int(e)); new_d.append(link_gap[(int(pred[e]), int(e))])
+        rows, cols, d = np.r_[rows, new_r].astype(int), np.r_[cols, new_c].astype(int), np.r_[d, new_d]
+        linked = len(new_r)
+    rows, cols, d, chained = chain_components(pts, rows, cols, d)   # crumbs and the rest
+    return rows, cols, d, linked + chained
 
 
 def bridge_components(pts, rows, cols, d):
@@ -420,29 +487,10 @@ def plot(path, cloud_pts, xyz, parent, radius, base_pts):
     fig.savefig(path, dpi=100)
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("work_dir", type=Path)
-    ap.add_argument("--cloud", default="01_voxel40mm.ply", help="working cloud in the work dir")
-    ap.add_argument("--ref", default="01_clean.ply", help="full-resolution cloud for radii")
-    ap.add_argument("--voxel-m", type=float, default=0.04, help="spacing of the working cloud")
-    ap.add_argument("--smooth-iters", type=int, default=DEFAULT_SMOOTH_ITERS,
-                    help="Laplacian smoothing passes (0: off)")
-    ap.add_argument("--no-merge", action="store_true", help="keep overlapping same-level clusters")
-    ap.add_argument("--bridge", choices=["chain", "main"], default="chain",
-                    help="chain: pieces linked through each other (default); main: each straight to the tree")
-    ap.add_argument("--gravity-gap-m", type=float, default=GRAV_GAP_M,
-                    help="gravity links below hanging parts up to this gap (0: off, the behaviour before Nov 24)")
-    ap.add_argument("--out", default="02_skeleton_raw", help="output file stem")
-    ap.add_argument("--plot", action="store_true")
-    args = ap.parse_args()
-
-    pts = load_points(args.work_dir / args.cloud)
-    ref = load_points(args.work_dir / args.ref)
+def build_skeleton(pts, ref, rows, cols, d, bridge, args):
+    """Links (bridge), shortest paths, level-set clusters, node positions and radii: the skeleton of one run."""
+    from types import SimpleNamespace
     n = len(pts)
-
-    rows, cols, d = knn_graph(pts, K_NEIGHBOURS, MAX_EDGE_FACTOR * args.voxel_m)
-    bridge = chain_components if args.bridge == "chain" else bridge_components
     rows, cols, d, bridged = bridge(pts, rows, cols, d)
     graph = coo_matrix((d, (rows, cols)), shape=(n, n)).tocsr()
     graph = graph.maximum(graph.T)
@@ -473,6 +521,41 @@ def main():
     radii, centroids, fitted = estimate_radii(centroids, parent, cluster[nearest], ref)
     if args.smooth_iters:
         centroids = smooth_positions(centroids, parent, args.smooth_iters)
+    return SimpleNamespace(bridged=bridged, base=base, base_slice_total=base_slice_total, gravity=gravity,
+                           cluster=cluster, level=level, n_before_merge=n_before_merge, merged=merged, parent=parent,
+                           n_cl=n_cl, counts=counts, centroids=centroids, cl_level=cl_level, root=root,
+                           radii=radii, fitted=fitted)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("work_dir", type=Path)
+    ap.add_argument("--cloud", default="01_voxel40mm.ply", help="working cloud in the work dir")
+    ap.add_argument("--ref", default="01_clean.ply", help="full-resolution cloud for radii")
+    ap.add_argument("--voxel-m", type=float, default=0.04, help="spacing of the working cloud")
+    ap.add_argument("--smooth-iters", type=int, default=DEFAULT_SMOOTH_ITERS,
+                    help="Laplacian smoothing passes (0: off)")
+    ap.add_argument("--no-merge", action="store_true", help="keep overlapping same-level clusters")
+    ap.add_argument("--bridge", choices=["route", "chain", "main"], default="route",
+                    help="route: limb pieces join where their route from the base is shortest (default since Dec 8, "
+                         "route_links); chain: pieces linked through each other (default until Dec 8); main: each "
+                         "straight to the tree")
+    ap.add_argument("--gravity-gap-m", type=float, default=GRAV_GAP_M,
+                    help="gravity links below hanging parts up to this gap (0: off, the behaviour before Nov 24)")
+    ap.add_argument("--out", default="02_skeleton_raw", help="output file stem")
+    ap.add_argument("--plot", action="store_true")
+    args = ap.parse_args()
+
+    pts = load_points(args.work_dir / args.cloud)
+    ref = load_points(args.work_dir / args.ref)
+    n = len(pts)
+
+    rows, cols, d = knn_graph(pts, K_NEIGHBOURS, MAX_EDGE_FACTOR * args.voxel_m)
+    bridge = {"chain": chain_components, "main": bridge_components, "route": route_links}[args.bridge]
+    S = build_skeleton(pts, ref, rows, cols, d, bridge, args)
+    bridged, base, base_slice_total, gravity = S.bridged, S.base, S.base_slice_total, S.gravity
+    n_before_merge, merged, parent, n_cl, counts = S.n_before_merge, S.merged, S.parent, S.n_cl, S.counts
+    centroids, cl_level, root, radii, fitted = S.centroids, S.cl_level, S.root, S.radii, S.fitted
 
     n_children = np.bincount(parent[parent >= 0], minlength=n_cl)
     edge = np.linalg.norm(centroids[parent >= 0] - centroids[parent[parent >= 0]], axis=1)
