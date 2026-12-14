@@ -8,7 +8,10 @@ Default trees: pipeline_paths.SHOWCASE_TREES (the four photo-orbit trees, the re
 Needs work/photos/<plot>/photo_poses.csv (tools/photo_pose.py): the refined camera of each photo.
 
 Per photo whose main tree is one of --trees (every N-th photo), at 1/2 scale:
-  - photo mask: non-green pixels (photo_pose.tree_mask), the reference wood.
+  - photo mask, the reference wood: --mask sam (default) = ground parallax cleaned by SAM 2
+    (tools/photo_sam.py, masks_sam/; results in compare/; recall 0.78 / precision 0.76 against hand labels),
+    --mask parallax = what stands above the ground (tools/photo_segment.py, masks/; compare_parallax/),
+    --mask colour = non-green pixels (photo_pose.tree_mask; compare_colour/).
   - each representation drawn as a silhouette with the photo's own camera and lens distortion:
     scan = every 01_clean point as a disc of SPLAT_M; models = each wood edge as a tapered capsule of
     its radius (ours: 06_qsm_graph, PyTLidar: raw cylinders, hybrid: work/hybrid; as quality_metric).
@@ -18,7 +21,7 @@ Per photo whose main tree is one of --trees (every N-th photo), at 1/2 scale:
     precision = silhouette within TOL px of photo wood / silhouette        (wood it invents, or too thick)
     area      = silhouette area / photo wood area
   - branch width: at sites on every wood edge of ours and PyTLidar (no radius filter, so no model is
-    favoured), the excess-green excess-green profile across the branch at full resolution; width = run below half-way between bark and grass.
+    favoured), the excess-green profile across the branch at full resolution; width = run below half-way between bark and grass.
     Kept only with grass on both ends of the profile and no scan point in front (z-buffer). The photo
     diameter per site = median over views (>= MIN_VIEWS); each model's diameter there = its nearest wood
     within max(5 cm, 1.5 r) (view-independent).
@@ -28,8 +31,11 @@ The photo shows more fine wood than any scan-based model (1 px = 1.6 mm at 6 m),
 ceiling well below 1 for all of them: compare models with each other and with the scan's own recall.
 
 Writes work/photos/<plot>/compare/: views.csv (photo x model), widths.csv (site x view), sites.csv,
-summary.csv (tree x model), figs/<tree>_overlays.jpg and figs/<tree>_errors.jpg (--views bearings,
-rows = views, columns = photo | scan | ours | PyTLidar | hybrid), figs/widths.png.
+summary.csv (tree x model), figs/<tree>_overlays.jpg (--views bearings, rows = views, columns = photo |
+scan | ours | PyTLidar | hybrid on the photo), figs/<tree>_errors.jpg (same views: the photo's tree mask,
+then each representation scored against it), figs/<tree>_zoom.jpg (one view + a close-up where the models
+differ most), figs/views/ (one view per file, for slides), figs/widths.png.
+--figs-only redraws the figures from the last views.csv (~1 min).
 """
 import argparse
 import csv
@@ -63,6 +69,7 @@ D_CLASSES = [0, 0.02, 0.05, 0.10, 1.0]   # photo diameter classes for the width 
 GRASS_EXG = 0.12      # width profiles: grass is at least this green (excess green); bark/grass contrast too
 MIN_VIEWS = 3         # a site's photo diameter = median over at least this many views
 MODELS = ["scan", "ours", "pytlidar", "hybrid"]
+MASKS = {"sam": ("masks_sam", "compare"), "parallax": ("masks", "compare_parallax"), "colour": (None, "compare_colour")}   # --mask: folder, results
 LABEL = {"scan": "scan points", "ours": "ours", "pytlidar": "PyTLidar", "hybrid": "hybrid"}
 # categorical slots 1-3 of the dataviz reference palette (all-pairs CVD-safe); scan neutral
 COLOUR = {"scan": (255, 255, 255), "ours": (0xF4, 0x72, 0x30), "pytlidar": (0x25, 0x7D, 0xE0),
@@ -179,21 +186,60 @@ def splat_zone(cam, X, shape, radius_m):
     return out
 
 
-def overlay(photo, mask, colour, alpha=0.6):
-    a = photo.astype(np.float32)
-    a[mask] = (1 - alpha) * a[mask] + alpha * np.array(colour, np.float32)
-    edge = mask & ~ndi.binary_erosion(mask)
-    a[edge] = 0.5 * np.array(colour, np.float32)
+def grey(photo, keep=0.35, gain=1.0):
+    """Photo with most of its colour taken out (keep = share of colour kept), so drawn colours stand out."""
+    a = photo.astype(np.float32); g = a.mean(2, keepdims=True)
+    return np.clip(gain * (keep * a + (1 - keep) * g), 0, 255)
+
+
+def outline(mask, width=1):
+    return mask & ~ndi.binary_erosion(mask, iterations=width)
+
+
+def overlay(photo, mask, colour, alpha=0.5, edge=1):
+    """Model on the photo: photo mostly grey, model a see-through fill with a solid outline, so the real
+    branch stays visible under the drawn one."""
+    a = grey(photo); c = np.array(colour, np.float32)
+    a[mask] = (1 - alpha) * a[mask] + alpha * c
+    a[outline(mask, edge)] = c
     return a.astype(np.uint8)
 
 
 def error_map(photo, wood, sil, region):
-    """Dimmed photo; white = photo wood the model covers, yellow = photo wood missed, red = model off the wood."""
-    a = (photo.astype(np.float32) * 0.35).astype(np.uint8)
+    """Grey photo; white = photo tree the model covers, yellow = photo tree missed, red = model where the
+    photo shows no tree; outside the scored region the photo is dark."""
+    a = grey(photo, keep=0.0, gain=0.55); a[~region] *= 0.35
     pd = dilate(wood, TOL); md = dilate(sil, TOL)
     for key, m in (("missed", wood & ~md & region), ("hit", wood & md & region), ("invented", sil & ~pd & region)):
         a[m] = ERR[key]
-    return a
+    return a.astype(np.uint8)
+
+
+def mask_map(photo, wood, region):
+    """What the check takes as the tree in the photo: white inside the scored region, grey outside."""
+    a = grey(photo, keep=0.0, gain=0.55); a[~region] *= 0.35
+    a[wood & region] = 255; a[wood & ~region] = 110
+    a[outline(region, 2)] = (150, 150, 150)
+    return a.astype(np.uint8)
+
+
+def zoom_box(sils, region, frac=0.34):
+    """Window with the crop's aspect (height = frac of the crop height, at S) where the models disagree most: pixels drawn
+    by some models but not all, in the upper 80 % of the crop (the trunk's width would win otherwise)."""
+    h, w = region.shape; k = max(16, int(frac * h)); kx = min(w, max(16, int(k * w / h)))
+    stack = np.stack([sils[m] for m in sils if m != "scan"]).sum(0)
+    dis = ((stack > 0) & (stack < len(sils) - 1) & region).astype(np.float32)
+    dis[int(0.8 * h):] = 0
+    score = ndi.uniform_filter(dis, (k, kx), mode="constant")
+    hiy, hix = h - k // 2 - 1, w - kx // 2 - 1
+    if hiy <= k // 2 or hix <= kx // 2:
+        return 0, min(k, h), 0, kx
+    sub = score[k // 2:hiy, kx // 2:hix]; y0, x0 = np.unravel_index(np.argmax(sub), sub.shape)
+    return y0, y0 + k, x0, x0 + kx
+
+
+def upscale_mask(m, size):
+    return np.asarray(Image.fromarray(m.astype(np.uint8) * 255).resize(size, Image.BILINEAR)) > 127
 
 
 # ---------------------------------------------------------------- one photo
@@ -281,17 +327,14 @@ def branch_widths(exg, zbuf, cam, sites, detail=False):
     return (out, info) if detail else out
 
 
-def analyse_photo(name, rec, pose, tree, sites, neighbours, photo_dir, keep_images=False):
-    cam = refined_camera(rec, pose)
-    full = Image.open(photo_dir / name).convert("RGB")
-    exg = excess_green(full)
-    wood, _ = tree_mask(None, S, image=full)
-    small = np.asarray(full.resize(wood.shape[::-1], Image.BILINEAR)); shape = wood.shape
-    sil, zbuf = {}, None
+def evaluation_region(cam, tree, neighbours, shape):
+    """Silhouettes of the scan and every model, and the region scored around the tree: hull of everything
+    drawn + ROI_M, minus the zones of the neighbouring trees. None if the tree is barely in the photo.
+    Shared with tools/photo_label.py, so hand labels are sampled where the comparison scores."""
+    sil = {}
     sil["scan"], zbuf = splat(cam, tree["scan"], shape, SPLAT_M)
     for m, seg in tree["segs"].items():
         sil[m] = capsules(seg, cam, shape)
-    # evaluation region: hull of everything drawn + margin, minus neighbouring trees
     allm = np.logical_or.reduce(list(sil.values())); yx = np.argwhere(allm)
     if len(yx) < 100:
         return None
@@ -301,7 +344,22 @@ def analyse_photo(name, rec, pose, tree, sites, neighbours, photo_dir, keep_imag
     roi = dilate(np.array(roi_img, bool), ROI_M * fz)
     near = [nb["pts"] for nb in neighbours if np.linalg.norm(nb["base"][:2] - cam.c[:2]) < 30]
     excl = splat_zone(cam, np.vstack(near), shape, NEIGH_M) if near else np.zeros(shape, bool)
-    region = roi & ~excl
+    return {"sil": sil, "zbuf": zbuf, "allm": allm, "roi": roi, "excl": excl, "region": roi & ~excl, "fz": fz}
+
+
+def analyse_photo(name, rec, pose, tree, sites, neighbours, photo_dir, keep_images=False, mask_dir=None):
+    cam = refined_camera(rec, pose)
+    full = Image.open(photo_dir / name).convert("RGB")
+    exg = excess_green(full)
+    if mask_dir is None:                             # non-green rule
+        wood, _ = tree_mask(None, S, image=full)
+    else:                                            # tools/photo_sam.py or tools/photo_segment.py
+        wood = np.asarray(Image.open(mask_dir / (name[:-4] + ".png")), bool)
+    small = np.asarray(full.resize(wood.shape[::-1], Image.BILINEAR)); shape = wood.shape
+    ev = evaluation_region(cam, tree, neighbours, shape)
+    if ev is None:
+        return None
+    sil, zbuf, allm, roi, excl, region, fz = (ev[k] for k in ("sil", "zbuf", "allm", "roi", "excl", "region", "fz"))
     # thick non-green blobs (road, dry soil, a car) are not wood: no branch is 24 cm wide; the trunk is
     # kept because the scan and the models draw it
     core = ndi.distance_transform_edt(wood) > THICK_M * fz
@@ -323,10 +381,10 @@ def analyse_photo(name, rec, pose, tree, sites, neighbours, photo_dir, keep_imag
     if keep_images:
         ys, xs = np.where(roi); y0, y1, x0, x1 = fixed_aspect(ys.min(), ys.max() + 1, xs.min(), xs.max() + 1, shape)
         crop = lambda a: a[y0:y1, x0:x1]
-        imgs = {"photo": crop(small), "region": crop(region), "wood": crop(wood)}
-        for m in sil:
-            imgs["ov_" + m] = crop(overlay(small, sil[m], COLOUR[m]))
-            imgs["err_" + m] = crop(error_map(small, wood, sil[m], region))
+        k = 1 / S                                    # full-resolution crop, for the zooms
+        imgs = {"photo": crop(small), "region": crop(region), "wood": crop(wood),
+                "sil": {m: crop(v) for m, v in sil.items()},
+                "full": np.asarray(full)[int(y0 * k):int(y1 * k), int(x0 * k):int(x1 * k)]}
     return rows, widths, imgs
 
 
@@ -350,68 +408,170 @@ def bearing(rec, pose, base):
     return math.degrees(math.atan2(cam.c[0] - base[0], cam.c[1] - base[1])) % 360
 
 
-def tile_grid(rows_of_tiles, col_titles, row_titles, legend=None, tile_h=520):
-    """rows_of_tiles: list of rows, each a list of HxWx3 arrays (same crop per row)."""
+def tile_grid(rows_of_tiles, col_titles, row_titles, legend=None, tile_h=520, title=None, notes=(), captions=None):
+    """rows_of_tiles: list of rows, each a list of HxWx3 arrays (same crop per row). captions: same shape,
+    a line of text under each tile (or None). title / notes: lines above the column titles."""
+    ink, sub = (25, 25, 25), (102, 102, 102)
     rows = []
     for tiles in rows_of_tiles:
         ims = [Image.fromarray(t).resize((int(t.shape[1] * tile_h / t.shape[0]), tile_h), Image.LANCZOS) for t in tiles]
         rows.append(ims)
-    W = max(sum(im.width for im in r) + 8 * (len(r) - 1) for r in rows)
-    head = 56; foot = 50 if legend else 0
-    out = Image.new("RGB", (W + 150, head + len(rows) * (tile_h + 8) + foot), "white"); dr = ImageDraw.Draw(out)
-    f, fs = font(30), font(24)
-    x = 150
-    for k, title in enumerate(col_titles):
-        w = rows[0][k].width
-        dr.text((x + w / 2, head / 2), title, fill=(25, 25, 25), font=f, anchor="mm"); x += w + 8
-    for j, (r, rt) in enumerate(zip(rows, row_titles)):
-        y = head + j * (tile_h + 8); x = 150
-        dr.text((75, y + tile_h / 2), rt, fill=(102, 102, 102), font=fs, anchor="mm")
-        for im in r:
-            out.paste(im, (x, y)); x += im.width + 8
-    if legend:
-        x, y = 150, out.height - foot + 12
+    gap, left = 8, (150 if any(row_titles) else 20)
+    W = max(sum(im.width for im in r) + gap * (len(r) - 1) for r in rows)
+    ft, fn, f, fs = font(36), font(22), font(28), font(22)
+    top = (64 if title else 0) + 34 * len(notes)
+    head = top + 56; cap = 38 if captions else 0
+    foot = 0
+    if legend:                                      # legend rows, wrapped to the figure width
+        lines, cur, x = [], [], 0
         for lab, col in legend:
-            dr.rectangle([x, y + 4, x + 22, y + 26], fill=col, outline=(25, 25, 25))
-            dr.text((x + 32, y + 15), lab, fill=(25, 25, 25), font=fs, anchor="lm"); x += 60 + dr.textlength(lab, font=fs)
+            wl = 60 + ImageDraw.Draw(Image.new("RGB", (1, 1))).textlength(lab, font=fs)
+            if cur and x + wl > W:
+                lines.append(cur); cur, x = [], 0
+            cur.append((lab, col)); x += wl
+        lines.append(cur); foot = 20 + 38 * len(lines)
+    out = Image.new("RGB", (W + left + 20, head + len(rows) * (tile_h + cap + gap) + foot), "white")
+    dr = ImageDraw.Draw(out)
+    y = 14
+    if title:
+        dr.text((left, y), title, fill=ink, font=ft); y += 64
+    for n in notes:
+        dr.text((left, y), n, fill=sub, font=fn); y += 34
+    x = left
+    for k, t in enumerate(col_titles):
+        w = rows[0][k].width
+        dr.text((x + w / 2, top + 30), t, fill=ink, font=f, anchor="mm"); x += w + gap
+    for j, r in enumerate(rows):
+        y = head + j * (tile_h + cap + gap); x = left
+        if row_titles[j]:
+            dr.text((left / 2, y + tile_h / 2), row_titles[j], fill=sub, font=fs, anchor="mm")
+        for k, im in enumerate(r):
+            out.paste(im, (x, y))
+            if captions and captions[j][k]:
+                dr.text((x + im.width / 2, y + tile_h + cap / 2), captions[j][k], fill=ink, font=fs, anchor="mm")
+            x += im.width + gap
+    if legend:
+        y = out.height - foot + 14
+        for line in lines:
+            x = left
+            for lab, col in line:
+                dr.rectangle([x, y + 4, x + 22, y + 26], fill=col, outline=ink)
+                dr.text((x + 32, y + 15), lab, fill=ink, font=fs, anchor="lm"); x += 60 + dr.textlength(lab, font=fs)
+            y += 38
     return out
 
 
-def run_tree(t, plot, photo_dir, every, n_views, out):
+TITLE = {"photo": "Drone photo", "mask": "Tree found in the photo", "scan": "LiDAR scan (input)",
+         "ours": "Our QSM", "pytlidar": "PyTLidar QSM", "hybrid": "Hybrid QSM"}
+HYBRID_NOTE = "Hybrid = our trunk and crotch + PyTLidar's branches."
+MASK_NOTE = {"masks_sam": "Tree in the photo = found by parallax between neighbouring photos, completed by SAM 2; "
+                          "no scan or model used.",
+             "colour": "Tree in the photo = pixels that are not green (bark against grass), within 1 cm.",
+             "masks": "Tree in the photo = pixels that stand above the ground (they shift against the ground "
+                         "between neighbouring photos) and are not grass-green, within 1 cm."}
+SAME_CAMERA = ("Every model is drawn with the photo's own camera (position, refined angles, lens distortion), "
+               "so it lands on the same pixels as the real tree.")
+
+
+def make_figures(t, rows, tree, sites, neighbours, meta, poses, photo_dir, n_views, out, mask_dir=None):
+    """Report / slide figures of one tree from the per-photo rows (metrics pass or views.csv)."""
+    views = pick_views([x for x in rows if x["model"] == "scan"], n_views)
+    imgs = {}
+    for n in views:                                  # the chosen views again, with images
+        res = analyse_photo(n, meta[n], poses[n], tree, sites, neighbours, photo_dir, keep_images=True, mask_dir=mask_dir)
+        if res:
+            imgs[n] = res[2]
+    figs = out / "figs"; (figs / "views").mkdir(parents=True, exist_ok=True)
+    for old in (figs / "views").glob(f"{t}_*.jpg"):  # this tool's own earlier views of the tree
+        old.unlink()
+    have = [m for m in MODELS if m == "scan" or m in imgs[next(iter(imgs))]["sil"]] if imgs else []
+    by_b = {r["photo"]: float(r["bearing"]) for r in rows}
+    num = {(r["photo"], r["model"]): r for r in rows}
+    vrows = [v for v in views if v in imgs]
+    if not vrows:
+        return
+    rt = [f"{by_b[v]:.0f}°" for v in vrows]
+    name = t.replace("_", " ")
+    cols = ["photo"] + have
+
+    def ov(v, m):
+        return imgs[v]["photo"] if m == "photo" else overlay(imgs[v]["photo"], imgs[v]["sil"][m], COLOUR[m])
+
+    # 1. overlays: rows = views around the tree, columns = photo | each representation on the photo
+    tile_grid([[ov(v, m) for m in cols] for v in vrows], [TITLE[m] for m in cols], rt,
+              title=f"{name}: the scan and each model drawn on the drone photo",
+              notes=[SAME_CAMERA, "Rows: photos from four sides of the tree (bearing of the drone from the tree). "
+                     + HYBRID_NOTE]).save(figs / f"{t}_overlays.jpg", quality=88)
+
+    # 2. errors: what the photo counts as tree, then each representation scored against it
+    def err_caption(v, m):
+        r = num.get((v, m))
+        return f"recall {float(r['recall']):.0%}  ·  precision {float(r['precision']):.0%}" if r else ""
+    tile_grid([[mask_map(imgs[v]["photo"], imgs[v]["wood"], imgs[v]["region"])]
+               + [error_map(imgs[v]["photo"], imgs[v]["wood"], imgs[v]["sil"][m], imgs[v]["region"]) for m in have]
+               for v in vrows],
+              [TITLE["mask"]] + [TITLE[m] for m in have], rt,
+              captions=[[""] + [err_caption(v, m) for m in have] for v in vrows],
+              title=f"{name}: where each model agrees with the tree in the photo",
+              notes=[MASK_NOTE["colour" if mask_dir is None else mask_dir.name],
+                     "Recall = share of the photo's tree the model covers; precision = share of the model on it (within 1 cm).",
+                     "The scan column is the reference level: what it misses or adds comes from the scan or the mask, not the models."],
+              legend=[("tree in the photo, covered by the model", ERR["hit"]),
+                      ("tree in the photo, missed by the model", ERR["missed"]),
+                      ("model where the photo shows no tree", ERR["invented"]),
+                      ("not scored (neighbouring trees, far background)", (40, 40, 40))]).save(figs / f"{t}_errors.jpg", quality=88)
+
+    # 3. zoom: the cleanest view, whole tree with the zoom box, then the box at full photo resolution
+    v = vrows[0]; im = imgs[v]
+    y0, y1, x0, x1 = zoom_box(im["sil"], im["region"])
+    k = im["full"].shape[0] / im["photo"].shape[0]; Zh = 700; Z = (int(Zh * (x1 - x0) / (y1 - y0)), Zh)
+    zfull = im["full"][int(y0 * k):int(y1 * k), int(x0 * k):int(x1 * k)]
+    zphoto = np.asarray(Image.fromarray(zfull).resize(Z, Image.LANCZOS))
+
+    def boxed(a):
+        a = a.copy(); lw = max(2, a.shape[0] // 250)
+        for yy in (slice(y0, y0 + lw), slice(y1 - lw, y1)):
+            a[yy, x0:x1] = 255
+        for xx in (slice(x0, x0 + lw), slice(x1 - lw, x1)):
+            a[y0:y1, xx] = 255
+        return a
+
+    zrow = [zphoto] + [overlay(zphoto, upscale_mask(im["sil"][m][y0:y1, x0:x1], Z), COLOUR[m], alpha=0.3, edge=2)
+                       for m in have]
+    tile_grid([[boxed(ov(v, m)) for m in cols], zrow], [TITLE[m] for m in cols], ["whole tree", "zoom"],
+              title=f"{name}, photo from {by_b[v]:.0f}°: close-up where the models differ most",
+              notes=[SAME_CAMERA, "Zoom: the white box above, at the photo's full resolution; each model as a "
+                     "see-through fill with an outline, so the real branch shows underneath. " + HYBRID_NOTE],
+              tile_h=600).save(figs / f"{t}_zoom.jpg", quality=90)
+
+    for v in vrows:                                  # single views at full tile size, for slides
+        tile_grid([[ov(v, m) for m in cols]], [TITLE[m] for m in cols], [""], tile_h=800,
+                  title=f"{name}, photo from {by_b[v]:.0f}°", notes=[SAME_CAMERA]
+                  ).save(figs / "views" / f"{t}_{by_b[v]:03.0f}_{v[:-4]}.jpg", quality=90)
+
+
+def run_tree(t, plot, photo_dir, every, n_views, out, figs_only=False, mask_dir=None):
     poses = {r["photo"]: r for r in csv.DictReader(open(ROOT / "work" / "photos" / plot / "photo_poses.csv"))}
     meta = {r["FileName"]: r for r in read_meta(photo_dir)}
     tree = load_tree(t); sites = width_sites(tree)
     missing = [m for m in ("ours", "pytlidar", "hybrid") if m not in tree["segs"]]
     neighbours = [v for k, v in load_trees(plot).items() if k != t]
-    names = sorted(n for n, p in poses.items() if p["tree"] == t)
-    rows, W, imgs = [], {}, {}
-    for n in names[::every]:                         # numbers on every N-th photo
-        res = analyse_photo(n, meta[n], poses[n], tree, sites, neighbours, photo_dir)
-        if res is None:
-            continue
-        r, w, _ = res
-        for x in r:
-            x.update(tree=t, flag=poses[n]["flag"]); rows.append(x)
-        W[n] = w
-    views = pick_views([x for x in rows if x["model"] == "scan"], n_views)
-    for n in views:                                  # figures: the chosen views again, with images
-        imgs[n] = analyse_photo(n, meta[n], poses[n], tree, sites, neighbours, photo_dir, keep_images=True)[2]
-    # figures: rows = views, columns = representations
-    figs = out / "figs"; (figs / "views").mkdir(parents=True, exist_ok=True)
-    for old in (figs / "views").glob(f"{t}_*.jpg"):  # this tool's own earlier views of the tree
-        old.unlink()
-    have = [m for m in MODELS if m == "scan" or m in tree["segs"]]
-    by_b = {r["photo"]: r["bearing"] for r in rows}
-    vrows = [v for v in views if v in imgs]
-    rt = [f"{by_b[v]:.0f}°" for v in vrows]
-    tile_grid([[imgs[v]["photo"]] + [imgs[v]["ov_" + m] for m in have] for v in vrows],
-              ["photo"] + [LABEL[m] for m in have], rt).save(figs / f"{t}_overlays.jpg", quality=88)
-    tile_grid([[imgs[v]["err_" + m] for m in have] for v in vrows], [LABEL[m] for m in have], rt,
-              legend=[("photo wood covered", ERR["hit"]), ("photo wood missed", ERR["missed"]),
-                      ("model off the photo wood", ERR["invented"])]).save(figs / f"{t}_errors.jpg", quality=88)
-    for v in vrows:                                  # single views at full tile size, for slides
-        tile_grid([[imgs[v]["photo"]] + [imgs[v]["ov_" + m] for m in have]], ["photo"] + [LABEL[m] for m in have],
-                  [f"{by_b[v]:.0f}°"], tile_h=800).save(figs / "views" / f"{t}_{by_b[v]:03.0f}_{v[:-4]}.jpg", quality=90)
+    rows, W = [], {}
+    if figs_only:                                    # numbers from the last full run
+        for r in csv.DictReader(open(out / "views.csv")):
+            if r["tree"] == t:
+                r.update(bearing=float(r["bearing"]), excluded_share=float(r["excluded_share"])); rows.append(r)
+    else:
+        names = sorted(n for n, p in poses.items() if p["tree"] == t)
+        for n in names[::every]:                     # numbers on every N-th photo
+            res = analyse_photo(n, meta[n], poses[n], tree, sites, neighbours, photo_dir, mask_dir=mask_dir)
+            if res is None:
+                continue
+            r, w, _ = res
+            for x in r:
+                x.update(tree=t, flag=poses[n]["flag"]); rows.append(x)
+            W[n] = w
+    make_figures(t, rows, tree, sites, neighbours, meta, poses, photo_dir, n_views, out, mask_dir)
     return t, rows, sites, W, missing
 
 
@@ -497,11 +657,25 @@ def main():
     ap.add_argument("--every", type=int, default=1, help="use every N-th photo of an orbit for the numbers")
     ap.add_argument("--views", type=int, default=4, help="bearings shown in the figures")
     ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--figs-only", action="store_true", help="only redraw the figures (numbers from views.csv)")
+    ap.add_argument("--mask", choices=list(MASKS), default="sam",
+                    help="photo tree mask: SAM 2 (tools/photo_sam.py), ground parallax (tools/photo_segment.py) or non-green")
     a = ap.parse_args()
-    out = ROOT / "work" / "photos" / a.plot / "compare"; out.mkdir(parents=True, exist_ok=True)
+    folder, res = MASKS[a.mask]; pdir = ROOT / "work" / "photos" / a.plot
+    mask_dir = pdir / folder if folder else None
+    if mask_dir is not None:
+        todo = [r["photo"] for r in csv.DictReader(open(pdir / "photo_poses.csv"))
+                if r["tree"] in a.trees and not (mask_dir / (r["photo"][:-4] + ".png")).exists()]
+        if todo:
+            sys.exit(f"{len(todo)} photos have no mask in {mask_dir}: run tools/photo_segment.py, then tools/photo_sam.py")
+    out = pdir / res
+    out.mkdir(parents=True, exist_ok=True)
     with ProcessPoolExecutor(min(a.jobs, len(a.trees))) as ex:
         results = list(ex.map(run_tree, a.trees, [a.plot] * len(a.trees), [a.photo_dir] * len(a.trees),
-                              [a.every] * len(a.trees), [a.views] * len(a.trees), [out] * len(a.trees)))
+                              [a.every] * len(a.trees), [a.views] * len(a.trees), [out] * len(a.trees),
+                              [a.figs_only] * len(a.trees), [mask_dir] * len(a.trees)))
+    if a.figs_only:
+        print("figures redrawn in", out / "figs"); return
     for t, *_, missing in results:
         if missing:
             print(f"{t}: no {', '.join(missing)} model")

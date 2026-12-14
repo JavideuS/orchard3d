@@ -143,14 +143,26 @@ the orbit (flagged photos left out).
   blurred branches is not borne out by the silhouettes (their precision is at least ours).
 - Scan-based metric on the same trees for comparison: `docs/quality_metric.md`, "Showcase trees".
 
-**Figures** (`compare/figs/`): `<tree>_overlays.jpg` (rows = 4 bearings ~90 deg apart, picked within
-+-25 deg for the least overlap with neighbouring trees; columns = photo | scan | ours | PyTLidar |
-hybrid), `<tree>_errors.jpg` (same views; white = photo wood covered, yellow = photo wood missed,
-red = model off the photo wood), `views/<tree>_<bearing>_<photo>.jpg` (one view per file, larger, for
-slides). Colours: PyTLidar blue, ours orange, hybrid aqua (dataviz reference palette slots 1-3,
-colour-blind safe), scan white.
+**Figures** (`compare/figs/`, redrawn in ~1 min with `--figs-only`; each figure carries its own title
+and a two-line explanation, so it can go on a slide as is):
+- `<tree>_overlays.jpg`: rows = 4 photos ~90 deg apart (picked within +-25 deg for the least overlap with
+  neighbouring trees), columns = photo | scan | ours | PyTLidar | hybrid. The photo is mostly grey and
+  each representation is a see-through fill with an outline, so the real branch shows underneath.
+- `<tree>_zoom.jpg`: the first of those photos, whole tree with a box, then the box at the photo's full
+  resolution, picked automatically where the models disagree most (pixels drawn by some models and not
+  others, trunk excluded). The figure for "which model is right here".
+- `<tree>_errors.jpg`: first column = what the check takes as the tree in the photo (the
+  segmentation, white; grey outside the scored region); then each representation scored against it:
+  white = covered, yellow = missed, red = model where the photo shows no tree; recall / precision of
+  that photo under each panel. The scan column shows how good the check can be (its errors are mostly
+  segmentation errors).
+- `views/<tree>_<bearing>_<photo>.jpg`: one photo per file, larger, for slides.
+
+Colours: PyTLidar blue, ours orange, hybrid aqua (dataviz reference palette slots 1-3, colour-blind
+safe), scan white.
 
 **Limits.**
+- **Segmentation is the weak part** (visible in the first column of `_errors.jpg`): the non-green rule takes dry grass and bare soil for tree (large yellow patches at the top of T51 11 and 80 deg) and loses sunlit lichen-yellow bark (main limbs red even for the scan at T51 11 deg). Next step: a better photo segmentation, see "Segmentation" below.
 - The mask misses back-lit / shaded bark (shows as red on the main limbs even for the scan: a
   precision ceiling, equal for all) and keeps dry patches and far road (yellow: a recall floor, equal for
   all). Compare models with each other and with the scan, not with 1.
@@ -164,6 +176,144 @@ colour-blind safe), scan white.
   PyTLidar 0.92-1.01, hybrid 0.90-0.97; all models too thick below 2 cm; on 2-5 cm branches ours ~1.0
   and PyTLidar / hybrid 10-20% thinner; trunks (~20 cm) on the diagonal for all. Next: measure along the
   photo mask's own skeleton (not at model sites) and reject forks there.
+
+### Method notes (for the write-up)
+
+**Dilations through the distance transform (Dec 7: 94 s -> ~5 s per photo).** The check dilates masks
+many times per photo: the 3 px tolerance, the 0.25 m margin of the evaluation region (~80 px at 1/2
+scale), the neighbour-tree zones, the 1 cm scan discs. `scipy.ndimage.binary_dilation` with a disc of
+radius r visits every structuring-element pixel for every image pixel: cost ~ N x r^2 (N = 5 Mpx at
+1/2 scale; a disc of r = 80 has ~20 000 pixels), 92 of the 94 s per photo. A dilation by a Euclidean
+disc is the same set as "distance to the nearest mask pixel <= r", and the exact Euclidean distance
+transform (`ndimage.distance_transform_edt`) costs ~ N whatever r is: one transform + one threshold
+(`dilate()`). Neighbour-tree points need a different radius each (0.15 m in pixels depends on each
+point's depth): instead of one dilation per point, the radii are grouped in bins of x1.4 and each bin is
+one transform at its largest radius (`splat_zone()`; ~10 transforms; the zone is at most 40% wider,
+harmless for an exclusion zone). Same masks (to the pixel edge of the disc), ~20x faster: ~8.5 min for
+the 280 photos of the four orbits on 4 cores.
+
+**Green dominance (tried Dec 7, reverted).** The width profiles and the mask use excess green,
+ExG = (2G - R - B) / (R + G + B): grass is high, bark low. The worry was yellow lichen on the bark: it
+has a high G, so ExG rises and the bark might be read as grass (widths too small). Green dominance,
+(G - max(R, B)) / (R + G + B), only asks whether green beats *both* other channels; yellow (R ~ G) then
+reads as not-green. Measured on the T51 width sites: green dominance separates grass from bark much
+less (median grass 0.075 vs bark -0.015, contrast ~0.09) than ExG (~0.35), and the lichen bark at the
+failing sites had ExG ~0.036, well under the 0.10 threshold: lichen was not what broke those widths
+(forks, a twig next to the branch, two touching branches were). Reverted. Bright sunlit lichen does
+fall out of the *mask* in some views (T51 11 deg), so it stays a candidate for the segmentation work.
+
+### Segmentation (Dec 7-8: done: parallax + SAM 2, checked against hand labels)
+
+All the numbers are against the photo's segmentation, so its errors set the floor: the scan itself gets
+recall 0.50-0.70 and precision 0.81-0.91 with the non-green mask. The errors are the same for every model,
+so the ranking holds, but the absolute values and the figures need a better mask. Order agreed: 1, then 3;
+2 only if those fail (it needs hand labels).
+1. **Ground-plane parallax** (`tools/photo_segment.py`, no model or scan used): the K = 8 nearest orbit
+   photos are warped onto each photo through the ground plane (fitted to the tree bases within 25 m,
+   residual ~8 cm; photos 1-4 m apart). Ground lands on itself, anything above it does not.
+   What was learned (T51 / T56 / T11 / T16 test photos):
+   - Works: road, dry field, bare soil and the far background drop out; sunlit lichen limbs (lost by the
+     colour rule) come back; branches 2 m up move tens of px, twigs light up clearly.
+   - Score = 3rd-smallest difference over the 8 neighbours (not the smallest: the inside of a thick limb
+     matches itself in the nearest neighbours when seen along its length).
+   - Grass blades are resolved (~3 mm / px) and look different from every viewpoint: grass-to-grass
+     differences are as large as bark-to-grass ones in single neighbours on T11's long grass. Pixel-by-pixel
+     ground tests (votes, a second plane 0.6 m up, colour proportions) were all too noisy: tried, dropped.
+   - Dense crowns (T11 centre): grass in the gaps is hidden behind other branches in most neighbours and,
+     in the tree's shadow, too bluish for the excess-green cut, so the mask grows into the gaps. Partly
+     fixed by a final trim (keep only pixels where G does not exceed R by 3 %: bark and lichen pass, grass
+     sunlit or shaded does not); dark, nearly grey shadow gaps remain.
+   - Current version: parallax decides where the tree is, colour trims its edge; trunk foot (no parallax
+     within 0.8 m of the base) from the colour mask. ~25 s per photo, ~35 min for the 4 orbits (4 jobs).
+   Status Dec 8: all 287 masks written; `photo_compare.py` rerun with them (`compare/`). Scan F1 (median
+   per photo) with each mask, and the model ranking:
+
+   | mask | scan recall | scan precision | scan F1 | ranking (F1) |
+   |---|---|---|---|---|
+   | non-green (`compare_colour/`) | 0.50-0.70 | 0.81-0.91 | 0.64-0.77 | PyTLidar > hybrid > ours, all 4 trees |
+   | parallax v1 (`archive/compare_parallax_v1/`) | 0.79-0.86 | 0.85-0.94 | 0.84-0.89 | same |
+   | parallax final (`compare/`) | 0.83-0.88 | 0.79-0.90 | 0.81-0.87 | same |
+
+   The ranking and the diameters (measured without the mask) do not depend on the mask. The final version
+   is smaller than v1 (scan area / mask area 1.2-1.6 vs 1.0-1.2); visible faults: thick limbs lost in
+   backlit views (T51 11 deg, 258 deg) and clutter around the trunk foot. Which version is right cannot be
+   told against the scan (a fatter mask scores higher precision), so the masks are now scored against hand
+   labels (below).
+2. **Colour + texture classifier per orbit** (random forest on Lab, excess green, local contrast) trained
+   on hand-marked patches: fallback only.
+3. **SAM 2 / a learned segmenter** (needs torch; RTX 4060 8 GB is enough): next. Good on limbs, weak on
+   1-3 px twigs; prompting it with the scan's projection would bias the reference towards the scan, so
+   prompt with option 1's mask (points on its confident parts) and let SAM fix edges and dense crowns.
+
+**Hand-labelled check (Dec 8, `tools/photo_label.py`).** 2016 pixels on 8 photos (each tree: the view
+most against the sun, 23-30 deg, and the one with the sun behind the camera), drawn inside the compare's
+evaluation region and stratified by the masks: in the parallax mask 35 %, colour mask only 20 %, band
+around either 15 %, near the scan / a model but in no mask 15 %, the rest 15 %. Each label stands for
+its stratum's area / labels in it, so recall and precision are unbiased for any mask, including masks
+made later (SAM), with bootstrap 95 % intervals. Labelled blind in a local page (no mask shown;
+~2 s per point, ~1 h in all). Then `photo_label.py score <photo_dir> --mask colour parallax <SAM dir>`.
+
+Results (labelled by Dec 14: 2010 tree / not, 6 unsure). Exact pixel, no tolerance, so thin twigs and
+edges weigh heavily (the comparison itself forgives 3 px):
+
+| mask | recall | precision | F1 |
+|---|---|---|---|
+| colour | 0.69 [0.65-0.72] | 0.55 [0.51-0.58] | 0.61 [0.57-0.64] |
+| parallax | 0.56 [0.53-0.60] | 0.80 [0.77-0.84] | 0.66 [0.63-0.69] |
+| parallax + colour pixels within 6 px of it | 0.74 [0.70-0.78] | 0.69 [0.65-0.72] | 0.71 [0.68-0.74] |
+
+- Parallax beats colour by 0.055 F1 [0.006-0.101]: clean but too thin. Of the true wood it misses (44 %),
+  about a third lies within 1.5 px of the mask and over half within 3.5 px: shaved edges.
+- Adding the colour mask's pixels near it gains 0.052 F1 [0.021-0.087]. Choosing the distance (3-12 px) on
+  three trees and scoring the fourth, it gains on all four (+0.01 to +0.06). Not yet in photo_segment.py.
+- Two guesses above are NOT supported: parallax is no worse against the sun (recall 0.57 vs 0.55; the
+  colour mask is: 0.56 vs 0.81), and the G-R trim is not what cuts real wood (nearly all the missed wood
+  would pass it). T56 is the weakest tree for both masks.
+- Script: `work/photos/MIR3/labels/analysis_2026-12-14.py`.
+
+**SAM 2 test (Dec 14, same 8 photos and labels).** SAM 2.1 base-plus (`work/models/`), env `tts` (torch +
+transformers), ~7 s per photo on the GPU. The photo is cut into overlapping tiles (512 and 1024 photo px);
+each gets up to 12 points on the parallax mask's ridges, 12 on clear grass, and a mask prompt. No scan, no labels.
+
+| mask | recall | precision | F1 |
+|---|---|---|---|
+| parallax | 0.56 | 0.80 | 0.66 |
+| parallax + colour within 6 px ("fix") | 0.74 | 0.69 | 0.71 |
+| SAM, points only (512 px tiles, best threshold) | 0.92 | 0.49 | 0.64 |
+| SAM, points + parallax mask (1024 px tiles) | 0.75 | 0.78 | 0.76 |
+| **SAM, points + "fix" mask, mean of both tile sizes, p > 0.4** | **0.80** | **0.76** | **0.78 [0.75-0.81]** |
+
+- F1 gain over parallax 0.12 [0.08-0.16], over "fix" 0.07 [0.05-0.09]. Setup and threshold chosen on three
+  trees and scored on the fourth: T11 0.82, T16 0.81, T51 0.83, T56 0.69 (parallax 0.75, 0.67, 0.71, 0.58).
+- The mask prompt is what matters: points alone flood the grass; one object per branch (B) is precise
+  (0.92) but misses half the wood. Same quality backlit and front-lit (0.78 / 0.79).
+- Limbs come out solid and twigs continuous. Weak: T56, where dry soil and dense thin shoots fill in.
+- Scripts, masks, picture: `work/photos/MIR3/sam_test_2026-12-14/`. Now the tool
+  `tools/photo_sam.py` (same setup, box from the tree's points: recall 0.78, precision 0.76, F1 0.77 [0.75-0.80]).
+
+**Comparison with the SAM masks (Dec 14, all 287 masks, current models).** The Dec 8 comparison predated the
+Dec 8 22:02 rebuild of our models (route links, pipe-model radii); the four hybrids were rebuilt on the
+current trunks too. F1, median per photo:
+
+| tree | scan | PyTLidar | hybrid | ours |
+|---|---|---|---|---|
+| T51 | 0.873 | 0.832 | 0.817 | 0.738 |
+| T16 | 0.868 | 0.836 | 0.777 | 0.735 |
+| T56 | 0.830 | 0.784 | 0.764 | 0.710 |
+| T11 | 0.872 | 0.836 | 0.815 | 0.722 |
+
+- Same ranking on all four trees and with all masks; PyTLidar beats ours in every single photo (median
+  +0.08 to +0.11 F1). Mask effect: scan +0.00 to +0.04, models -0.01 to +0.03. Scan area / mask area is now
+  0.93-1.09 (was 1.2-1.6).
+- Model effect of the Dec 8 changes (same parallax masks): ours -0.004 to -0.013, hybrid 0 to -0.009. Photo widths
+  (still experimental): ours / photo went from 0.95-1.15 to 0.76-0.95, wood < 2 cm from 0.94-1.24 to
+  0.72-0.87; the absolute error barely moved except T11 (5.3 -> 6.0 mm).
+- Where ours loses to PyTLidar (every 10th photo, only wood the scan has; `compare/gap_by_thickness.py`):
+  on wood > 5 cm ours misses 16-22 %, PyTLidar 4-8 %. Of the wood only PyTLidar covers, 44-49 % lies within 2.5 cm
+  of ours and only 15-18 % more than 5 cm away: mostly limbs drawn too thin or off-centre, not missing
+  branches. Thickness is read off the mask, so touching twigs can count as a limb.
+- Remaining mask faults: specks at the trunk foot, dry soil on T56, dark limbs at T51 11 deg.
+- This measures where the wood is, not whether branches connect correctly (`docs/scorecard.md`).
 
 ## Next steps
 
