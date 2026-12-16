@@ -1,18 +1,18 @@
 # Qualitative analysis with Joao's drone photos
 
 Status: **photos mapped to trees (Nov 26, 2026); poses refined to a few pixels against the scan (Dec 7,
-`tools/photo_pose.py`, all 287 photos); scan / ours / PyTLidar / hybrid compared with the photos on the
-four orbit trees (Dec 7, `tools/photo_compare.py`): tables and report figures in
+`evaluation/photo_pose.py`, all 287 photos); scan / ours / PyTLidar / hybrid compared with the photos on the
+four orbit trees (Dec 7, `evaluation/photo_compare.py`): tables and report figures in
 `work/photos/MIR3/compare/`.** **These four trees are the showcase trees of the report and
 presentations** (`pipeline_paths.SHOWCASE_TREES`: MIR3_T51, T16, T56, T11; decided Dec 7). Updated Dec 7 with the
 quality-metric decisions (baseline = PyTLidar; see "Why the photos matter now"). Priority 2 from the
 Nov 25 meeting: Joao sent photos so the pipeline can be shown and
-checked qualitatively, at least, against the real trees. Related: `docs/quality_metric.md` (the photos
+checked qualitatively, at least, against the real trees. Related: `docs/notes/quality_metric.md` (the photos
 give an independent reference for that metric, which otherwise only compares against the scan).
 
 ## Why the photos matter now (Dec 7)
 
-The first run of the quality metric (`docs/quality_metric.md`, "First run") found that our crown axes
+The first run of the quality metric (`docs/notes/quality_metric.md`, "First run") found that our crown axes
 sit off the centre of the scan points (the drone sees each branch from one side), so our model drops
 more of the scan than PyTLidar; the hybrid (our trunk + PyTLidar crown) is best on most trees. Its
 caveat: *covering the points is not the same as being right*: photogrammetric branches are blurred,
@@ -45,10 +45,10 @@ PyTLidar vs hybrid, projected on the photos. Baseline = **PyTLidar (raw cylinder
 
 ## Done: which trees each photo shows
 
-`tools/photo_trees.py <photo_dir> --plot MIR3 [--overlay N]`
+`evaluation/photo_trees.py <photo_dir> --plot MIR3 [--overlay N]`
 
-- Pose from EXIF only: lat/lon -> UTM 30N (own Snyder forward formula, round trip ~1e-9 deg; inverse in
-  `tools/ground_truth_sheet.py`), camera axes from gimbal yaw (compass, clockwise from north), pitch
+- Pose from EXIF only: lat/lon -> UTM 30N (own Snyder forward formula, round trip ~1e-9 deg),
+  camera axes from gimbal yaw (compass, clockwise from north), pitch
   (negative = down), roll; lens from `DewarpData`. Points outside ~1.3x the field of view are dropped
   before distortion (the polynomial folds them back into the image otherwise).
 - Trees: `work/MIR3/trees/<tree>/01_clean.ply` + `offset_xyz` (metadata.json) = absolute UTM + height,
@@ -67,7 +67,7 @@ Caveat for the eye check: the orange on trunks and limbs in the photos is **lich
 
 ## Done: refined poses (Dec 7)
 
-`tools/photo_pose.py <photo_dir> --plot MIR3 [--trees ...] [--overlay N]` -> `work/photos/MIR3/photo_poses.csv`
+`evaluation/photo_pose.py <photo_dir> --plot MIR3 [--trees ...] [--overlay N]` -> `work/photos/MIR3/photo_poses.csv`
 (EXIF angles, corrections, refined angles, cost and hit share before/after, flag) and
 `pose_overlays/` (EXIF | refined, scan points in magenta). ~4.5 min for the 287 photos.
 
@@ -110,9 +110,9 @@ Caveat for the eye check: the orange on trunks and limbs in the photos is **lich
 
 ## Done: comparison with the photos (Dec 7)
 
-`tools/photo_compare.py <photo_dir> [--trees ...] [--every N] [--views 4]` (~8.5 min for the 4 trees,
-280 photos, 4 jobs). Needed first: PyTLidar on T16 / T51 / T56 (`tools/treeqsm/run_pytlidar.py`, 2.5-5
-min per tree) and their hybrids (`tools/treeqsm/hybrid.py --trees ... --no-render`); T11 already had both.
+`evaluation/photo_compare.py <photo_dir> [--trees ...] [--every N] [--views 4]` (~8.5 min for the 4 trees,
+280 photos, 4 jobs). Needed first: PyTLidar on T16 / T51 / T56 (`baselines/treeqsm/run_pytlidar.py`, 2.5-5
+min per tree) and their hybrids (`baselines/hybrid/hybrid.py --trees ... --no-render`); T11 already had both.
 
 **How.** Each representation is drawn with the photo's refined camera and the DJI lens distortion (no
 undistortion, no Blender: pixel-exact with the photo), at 1/2 scale: scan = every clean point as a 1 cm
@@ -141,7 +141,7 @@ the orbit (flagged photos left out).
   right"): the photos agree with the scan metric. PyTLidar and the hybrid cover more of the real tree
   than ours and do not pay for it in invented wood; the worry that their cylinders are too thick on
   blurred branches is not borne out by the silhouettes (their precision is at least ours).
-- Scan-based metric on the same trees for comparison: `docs/quality_metric.md`, "Showcase trees".
+- Scan-based metric on the same trees for comparison: `docs/notes/quality_metric.md`, "Showcase trees".
 
 **Figures** (`compare/figs/`, redrawn in ~1 min with `--figs-only`; each figure carries its own title
 and a two-line explanation, so it can go on a slide as is):
@@ -208,7 +208,7 @@ All the numbers are against the photo's segmentation, so its errors set the floo
 recall 0.50-0.70 and precision 0.81-0.91 with the non-green mask. The errors are the same for every model,
 so the ranking holds, but the absolute values and the figures need a better mask. Order agreed: 1, then 3;
 2 only if those fail (it needs hand labels).
-1. **Ground-plane parallax** (`tools/photo_segment.py`, no model or scan used): the K = 8 nearest orbit
+1. **Ground-plane parallax** (`evaluation/photo_segment.py`, no model or scan used): the K = 8 nearest orbit
    photos are warped onto each photo through the ground plane (fitted to the tree bases within 25 m,
    residual ~8 cm; photos 1-4 m apart). Ground lands on itself, anything above it does not.
    What was learned (T51 / T56 / T11 / T16 test photos):
@@ -245,7 +245,7 @@ so the ranking holds, but the absolute values and the figures need a better mask
    1-3 px twigs; prompting it with the scan's projection would bias the reference towards the scan, so
    prompt with option 1's mask (points on its confident parts) and let SAM fix edges and dense crowns.
 
-**Hand-labelled check (Dec 8, `tools/photo_label.py`).** 2016 pixels on 8 photos (each tree: the view
+**Hand-labelled check (Dec 8, `evaluation/photo_label.py`).** 2016 pixels on 8 photos (each tree: the view
 most against the sun, 23-30 deg, and the one with the sun behind the camera), drawn inside the compare's
 evaluation region and stratified by the masks: in the parallax mask 35 %, colour mask only 20 %, band
 around either 15 %, near the scan / a model but in no mask 15 %, the rest 15 %. Each label stands for
@@ -289,7 +289,7 @@ each gets up to 12 points on the parallax mask's ridges, 12 on clear grass, and 
   (0.92) but misses half the wood. Same quality backlit and front-lit (0.78 / 0.79).
 - Limbs come out solid and twigs continuous. Weak: T56, where dry soil and dense thin shoots fill in.
 - Scripts, masks, picture: `work/photos/MIR3/sam_test_2026-12-14/`. Now the tool
-  `tools/photo_sam.py` (same setup, box from the tree's points: recall 0.78, precision 0.76, F1 0.77 [0.75-0.80]).
+  `evaluation/photo_sam.py` (same setup, box from the tree's points: recall 0.78, precision 0.76, F1 0.77 [0.75-0.80]).
 
 **Comparison with the SAM masks (Dec 14, all 287 masks, current models).** The Dec 8 comparison predated the
 Dec 8 22:02 rebuild of our models (route links, pipe-model radii); the four hybrids were rebuilt on the
@@ -313,7 +313,7 @@ current trunks too. F1, median per photo:
   of ours and only 15-18 % more than 5 cm away: mostly limbs drawn too thin or off-centre, not missing
   branches. Thickness is read off the mask, so touching twigs can count as a limb.
 - Remaining mask faults: specks at the trunk foot, dry soil on T56, dark limbs at T51 11 deg.
-- This measures where the wood is, not whether branches connect correctly (`docs/scorecard.md`).
+- This measures where the wood is, not whether branches connect correctly (`docs/notes/scorecard.md`).
 
 ### Why ours loses: centre lines off by a limb radius (Dec 14)
 
@@ -392,7 +392,7 @@ usable trees (4 photo trees + 36 random): current pipeline 10, set with Taubin f
 and the other 84% splits ~10 cm higher, beyond the rule's 0.25 trunk diameters; no hand label for T51, so the
 crotch/scaffold labels on the full run decide.
 
-Full run: `work/variants/axis_fix/` (`tools/variant.py`, `run_all_checks.sh`: every tree, then eval_labels,
+Full run: `work/variants/axis_fix/` (`evaluation/variant.py`, `run_all_checks.sh`: every tree, then eval_labels,
 scorecard score / cuts / report, photo comparison, all inside the variant folder).
 
 ### Full run: variant vs main (Dec 15)
@@ -578,7 +578,7 @@ Option B (if A is not available): refine from the photos. **Done Dec 7, see abov
 **Done Dec 7 without Blender** (projection in Python, see "Done: comparison"). Still open: a
 shaded 3D look (Blender) for the webpage, if wanted.
 
-- Extend `tools/render_scene.py` with a camera given by the photo: perspective, position, rotation
+- Extend `figures/render_scene.py` with a camera given by the photo: perspective, position, rotation
   matrix and fx/fy/cx/cy (Blender: `sensor_fit`, `lens` from fx and sensor width, `shift_x/shift_y` from
   the principal point). Lens distortion: **undistort the photo** (OpenCV `undistort` with the DewarpData
   coefficients) rather than distorting the render.
@@ -596,7 +596,7 @@ shaded 3D look (Blender) for the webpage, if wanted.
 - A "what the scan misses" figure: photo crop of fine branches vs the same crop of the cloud.
 - Real orbit videos (photos in sequence, model overlaid) for the project webpage later.
 
-### 4. Photo-based check of the metric (links to `docs/quality_metric.md`)
+### 4. Photo-based check of the metric (links to `docs/notes/quality_metric.md`)
 
 **Silhouette recall / precision done Dec 7; branch width still experimental.**
 
@@ -616,3 +616,4 @@ fine wood than any scan-based model can), grass/shadows in the mask, occlusion b
   misses back-lit bark, so SAM may still be needed there.
 - Correction model for Option B: settled Dec 7, per photo (yaw drifts within an orbit).
 - Whether PyTLidar is shown in the main figures or only in the supplement.
+

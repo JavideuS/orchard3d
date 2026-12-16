@@ -1,8 +1,8 @@
 # Classical limit: summary for the report (Dec 7, 2026)
 
 Self-contained summary of where the rule-based (classical) pipeline stops working. Details, every number
-and the caveats are in `docs/quality_metric.md`, sections "Classical limit: definition and tests" to "What
-it says". Code: `tools/classical_limit.py`. Outputs: `work/metrics/classical/`.
+and the caveats are in `docs/notes/quality_metric.md`, sections "Classical limit: definition and tests" to "What
+it says". Code: `evaluation/classical_limit.py`. Outputs: `work/metrics/classical/`.
 
 ## Question
 

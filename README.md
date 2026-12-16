@@ -1,60 +1,93 @@
 # orchard3d
 
-Turns drone photogrammetry point clouds of an orchard into game-ready trees for a VR pruning simulator: one closed mesh per tree that knows its own branches, so a cut removes exactly the wood beyond it.
+Turns drone photogrammetry point clouds of an orchard into game-ready trees for a VR pruning simulator: one closed mesh per tree that knows its own branches, so a cut removes exactly the wood beyond it. The same tree model gives structure metrics per tree (crotch, scaffolds, branch order, wood volume).
 
-Built for leafless pistachio plots scanned with a drone and reconstructed in Metashape (LAZ with RGB, UTM 30N), at CAR-CSIC (2026).
+Built for leafless pistachio plots scanned with a drone and reconstructed in Metashape (LAZ with RGB, UTM 30N), at CAR-CSIC (Nov-Dec 2026).
 
 ```
 plot.laz ──► 0 Extract ──► 1 Clean ──► 2 Skeleton ──► 3 Mesh ──► 4 Validate ──► 5 Package ──► 6 Orchard
-           one cloud      recentred   branch graph   closed mesh   usable /      tree.glb +    Unity scene
-           per tree       4 cm cloud  with radii     + branch data  reject        branches.json per plot
+           one cloud      recentred,   branch graph   closed mesh   usable /      tree.glb +    Unity scene
+           per tree       deduplicated with radii     + branch data  reject        branches.json per plot
+                                            └──► 7 Structure: crotch, scaffolds, branch order, metrics per tree
 ```
 
 ## Repository
 
 ```
-pipeline/   stages 0–5, validation and the run scripts (run_plot.sh, run_all.sh)
-unity/      stage 6: orchard scene data for Unity, bark import, copying trees to a Quest
-metrics/    stage 7 across trees: per-plot tables, twin check, allometry, figures
-tools/      development checks: regression, extraction recall, renders, comparison scenes
-configs/    per-plot settings (only values that differ from the defaults)
-reviews/    visual verdicts per plot, which override the validator
+pipeline/    stages 0-5 and 7, validation, the run scripts (run_plot.sh, run_all.sh)
+unity/       stage 6: orchard scene data for Unity, bark import, copying trees to a Quest
+metrics/     stage 7 across trees: per-plot tables, twin check, allometry, figures
+evaluation/  scorecard, quality metric, hand labels, photo check, pipeline variants
+baselines/   PyTLidar / TreeQSM runners (the baseline) and the superseded hybrid
+figures/     report figures and renders
+tools/       development checks: regression, extraction recall, export of work/ for sharing
+configs/     per-plot settings (only values that differ from the defaults)
+reviews/     visual verdicts per plot (override the validator), crotch/scaffold and photo hand labels
+docs/        method.md, evaluation.md, history.md; lab notebooks in docs/notes/
 ```
 
 Each folder has a short README with its files and formats.
 
-## Setup
+## Quick start
 
 Requirements:
 
-- **Python 3.12** with the packages in `requirements.txt`
+- **Python 3.12** with the packages in `requirements.txt` (optional extras for the baselines and the photo masks are listed there)
 - **Blender 5.2 LTS** on `PATH` as `blender` (meshing runs headless)
 - **PDAL 2.10** on `PATH` as `pdal` (ground filter in Stage 0)
 
 ```bash
-python -m venv ~/.venvs/orchard3d        # or any environment you already use
-source ~/.venvs/orchard3d/bin/activate
+python -m venv .venv && source .venv/bin/activate     # or any environment you already use
 pip install -r requirements.txt
+pipeline/run_plot.sh MIR3                             # one plot, end to end
 ```
 
 The scripts use `python` from the active environment; set `PY=/path/to/python` to override.
 
-**Folder layout.** The scripts expect the data and the Unity project next to the repo:
+## Results (Dec 16, 2026; all 286 trees)
 
-```
-code/
-├── orchard3d/        this repo
-├── Dataset/          <PLOT>.laz, and trees_unzipped/trees/Tree_NNN.laz (hand-cut reference trees)
-└── My_VR_tree/       Unity project (only for the orchard scenes, step 6)
-```
+Verdicts: 117 usable, 41 borderline, 82 young (whole but small), 46 rejected (too many scan gaps).
+Our model against the baseline (PyTLidar, the Python port of TreeQSM) on the 46 trees that have both
+models. The photo F1 is over the 287 drone photos of four trees:
+
+| | ours | PyTLidar | hybrid |
+|---|---|---|---|
+| cut limbs put back on the right limb, 0.2 / 0.5 / 1.0 m gap | **75 / 54 / 20%** | 15 / 2 / 2% | - |
+| wood volume ~ trunk cross-section, R² | **0.73** | 0.61 | 0.66 |
+| U-turns / loose pieces per tree | **0.5 / 0** | 12.8 / 38.2 | 8.4 / 0 |
+| scan within 0.12 m of the model, joined to the tree | **93%** | 73% | 89% |
+| point fit (PCC, 2 cm) | **70%** | 60% | 63% |
+| photo silhouette F1 | 0.81 | **0.82** | |
+
+What the measures mean and where they favour us: `docs/evaluation.md`.
+
+## Limitations
+
+- Twigs the drone missed stay missing. Gaps longer than ~0.75 m cannot be decided from the scan
+  (20% right at 1.0 m), and trees with too many gaps are rejected, not repaired.
+- Nothing is checked against field measurements yet. The drone photos are the only independent check,
+  on four trees.
+- Thresholds were tuned on one species, against one reviewer's labels and visual verdicts.
+- The simulator's cutting tool still splits by mesh pieces. Until it uses the per-vertex branch data, it
+  over-cuts thick fused wood.
+
+## History in short
+
+| When | What |
+|---|---|
+| Nov 4 | v0.1: stages 0-6 end to end |
+| Nov 11-24 | Stage 7 (branch order, metrics), crotch rule, hand labels, scaffold definition 2.1, gravity links; PyTLidar branches grafted onto our trunk (the hybrid) |
+| Dec 7-8 | PyTLidar as the baseline, quality metric, classical limit, route links, the scorecard, pipe-model radii |
+| Dec 7-16 | Photo check: our limb axes were 3-4 cm off the bark; Taubin smoothing, bark re-centring and median radius fixed it, and our model now beats PyTLidar and the hybrid on structure. The hybrid moved to `baselines/` (tag `hybrid-stage-2c`) |
+
+The full story: `docs/history.md`.
 
 ## Running
-
-One plot, end to end:
 
 ```bash
 pipeline/run_plot.sh MIR3          # Stage 0 + every tree + validation + packages + exports + check scenes
 pipeline/run_plot.sh given         # the hand-cut reference trees
+pipeline/run_all.sh MIR3_T51 Tree_002    # single trees: stages 1-3, validation, stage 7, mesh check
 ```
 
 The run is resumable: only trees whose input changed are rebuilt. Logs go to `work/<PLOT>/logs/`.
@@ -65,20 +98,16 @@ The run is resumable: only trees whose input changed are rebuilt. Logs go to `wo
 | `FROM=<n>` | start at step n (e.g. `FROM=3` only revalidates and repackages) |
 | `DEBUG=1` | keep debug output: skeleton PNGs, `03_tree.blend`, preview renders (~5 MB per tree) |
 
-Single trees: `pipeline/run_all.sh MIR3_T012 Tree_002`.
+**A variant** (other options for stages 2 / 2b, side by side with the main run, without touching it):
 
-## How it works
+```bash
+python evaluation/variant.py make <name> --s2 "<02_skeleton args>" --s2b "<02b_clean_skeleton args>" --note "why"
+python evaluation/variant.py run <name>         # stages 2-7 on every tree, in work/variants/<name>/
+ORCHARD_WORK=work/variants/<name> python evaluation/scorecard.py score --all    # any script, on the variant
+```
 
-| Stage | Script (in `pipeline/` unless noted) | What it does |
-|---|---|---|
-| 0 Extract | `00_extract_trees.py` | Ground filter (PDAL CSF) and terrain model; trunks found as narrow clusters 0.3–0.8 m above ground; floating crown pieces attached to their trunk; a shape test rejects roofs, cars, poles and fences. Tree ids stay stable between runs. |
-| 1 Clean | `01_prepare.py` | Moves the trunk base to the origin, removes outliers and soil, writes a 4 cm working cloud. |
-| 2 Skeleton | `02_skeleton.py`, `02b_clean_skeleton.py` | Level-set skeleton: geodesic slices from the trunk base, one node per cluster centre, so hollow bark rings give the branch axis. Scan gaps are bridged by a spanning tree that follows branch direction. Cleaning removes false links and parallel duplicates, re-centres the axis on the bark, measures radii from the bark points (pipe model for twigs) and lofts the trunk profile. |
-| 3 Mesh | `03_mesh_blender.py` | Spheres and cylinders fused by voxel remesh into one closed wood surface, smooth tubes for twigs, colour from the scan with a sky-tint correction. Every vertex stores branch id, depth, distance along the branch and radius (glTF `uv2`, `uv3`). |
-| 4 Validate | `validate_trees.py` | Verdict per tree: **usable**, **borderline**, **young** (too small, kept as scenery) or **reject** (too many gaps). Review files in `reviews/` override it. |
-| 5 Package | `04_package.py`, `make_lods.py`, `05_export_clouds.py` | `tree.glb`, `branches.json`, `colliders.json`, `tree_info.json` per tree and a manifest for the simulator's runtime loader; lighter versions for scenery; recoloured point clouds for sharing. |
-| 6 Orchard | `unity/unity_environment.py`, `unity/ground_ortho.py`, `unity/make_ambience.py` | Unity scene per plot: terrain, ground photo from the scan, grass, light presets, sound, trees at their real positions. |
-| 7 Structure | `06_qsm.py`, `metrics/collect.py`, `metrics/analyze.py`, `tools/render_order.py` | Branch order per skeleton node (crotch = first major fork, scaffolds = limbs leaving the crotch zone with ≥ 10% of the branch length), cylinder table and one row of metrics per tree (height, crown, TCSA, scaffolds, length and volume per order). Collected per plot and analysed in `work/metrics/`. Run by `run_all.sh`; details in `metrics/README.md`. |
+Module constants go in the variant's `options.json` under `"constants": {"<pipeline module>": {NAME: value}}`;
+a module name that does not exist in `pipeline/` stops the run. A variant's clouds are linked from `work/`.
 
 ## Outputs
 
@@ -87,18 +116,44 @@ Single trees: `pipeline/run_all.sh MIR3_T012 Tree_002`.
 | `work/<PLOT>/trees/<Tree_ID>/` | every intermediate file of one tree (layout in `pipeline/pipeline_paths.py`) |
 | `packages/<PLOT>/TreePackages/` | what the simulator's runtime loader reads |
 | `exports/<PLOT>/` | recoloured point clouds with their own README |
-| `work/metrics/` | metrics of all trees (`qsm_all.csv`), summary tables and figures |
+| `work/metrics/` | metrics of all trees (`qsm_all.csv`), scorecard, quality metric, summary tables and figures |
 
-None of these are tracked by git.
+None of these are tracked by git. Every pipeline stage is deterministic:
+`tools/regression_check.py snapshot|compare` checks that a code change left the outputs byte-identical.
 
-## Checks
+## Handover
 
-- `tools/regression_check.py snapshot|compare`: the pipeline is deterministic, so a rerun must give byte-identical files.
-- `tools/check_extraction.py MIR3`: how many points of each hand-cut tree Stage 0 recovers (99.6–100% on MIR3).
+**Environment.**
+- The pipeline needs Python 3.12 with `requirements.txt`, Blender 5.2 and PDAL 2.10.
+- PyTLidar (baseline) pins numba, so it may need its own environment: set `PYTLIDAR_PY` to that Python.
+- The SAM 2 photo masks need torch + transformers (`SAM_PY`) and the SAM 2.1 base-plus weights in
+  `work/models/`.
 
-## Known limitations
+**Data** (not in the repo), expected next to it:
 
-- Twigs the drone missed stay missing; trees with too many gaps are rejected, not repaired.
-- Radii and branch lengths are not yet checked against field measurements or another QSM (TreeQSM comparison pending). Lengths are lower bounds; thin-branch radii come out too thick (blur).
-- Thresholds were tuned on one species, against one reviewer's labels.
-- The simulator's cutting tool still splits by mesh pieces, so it over-cuts thick fused wood until it uses the branch data.
+```
+code/
+├── orchard3d/                  this repo
+├── Dataset/                    MIR1.laz, MIR2.laz, MIR3.laz; trees_unzipped/trees/Tree_NNN.laz (6 hand-cut trees)
+├── DJI_202602251123_005/       287 drone photos of four MIR3 trees (photo check only)
+└── My_VR_tree/                 Unity project (only for the orchard scenes, stage 6)
+```
+
+**Not included:**
+- TreeQSM (GPLv3);
+- the point clouds and the photos;
+- the SAM weights;
+- `work/` and every output (rebuild them with the run scripts; `tools/export_work.py` makes a lean copy to
+  hand over).
+
+**Where to start.**
+1. Read `docs/method.md`, then `docs/evaluation.md`; `docs/workflows.md` says which script does which job.
+2. Run one plot.
+3. To change a stage, make a variant, judge it on the scorecard (`evaluation/README.md`), and check with
+   `tools/regression_check.py` that the main run only changes where intended.
+
+**Open items** (also in `docs/evaluation.md`):
+- field measurements;
+- a second rater for the labels;
+- generative completion of the wood the scan misses past the classical limit;
+- the simulator's cutting tool.

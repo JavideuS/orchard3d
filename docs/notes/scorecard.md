@@ -1,7 +1,7 @@
 # Scorecard: how we evaluate tree models (Dec 8, 2026)
 
-`tools/scorecard.py` (`cuts`, `score`, `report`); outputs in `work/metrics/scorecard/` (`cuts.csv`,
-`scores.csv`, `scorecard.md`). Background and the point-fit diagnosis: `docs/quality_metric.md`, section
+`evaluation/scorecard.py` (`cuts`, `score`, `report`); outputs in `work/metrics/scorecard/` (`cuts.csv`,
+`scores.csv`, `scorecard.md`). Background and the point-fit diagnosis: `docs/notes/quality_metric.md`, section
 "Why PyTLidar leads on PCC".
 
 ## The problem, and why we chose this evaluation

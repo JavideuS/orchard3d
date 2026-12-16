@@ -1,6 +1,6 @@
 # Quality metric: how much the pipeline improves on the raw cloud and on TreeQSM
 
-Status: **draft v0 (Nov 25, 2026); first run on the 6 comparison trees Nov 26 with `tools/quality_metric.py` (see "First run" at the end: definitions changed there take precedence). Classical limit defined and measured Dec 7: section "Classical limit: definition and tests". Metric v1 (U-turns, long bridges no longer faults) Dec 8. Route links are the stage 2 default since Dec 8 ("Route links adopted").** Asked for by Joao at the Nov 25 meeting:
+Status: **draft v0 (Nov 25, 2026); first run on the 6 comparison trees Nov 26 with `evaluation/quality_metric.py` (see "First run" at the end: definitions changed there take precedence). Classical limit defined and measured Dec 7: section "Classical limit: definition and tests". Metric v1 (U-turns, long bridges no longer faults) Dec 8. Route links are the stage 2 default since Dec 8 ("Route links adopted").** Asked for by Joao at the Nov 25 meeting:
 define a metric, with written rules and a stated calculation,
 that shows how much the pipeline improves over the raw point cloud and over TreeQSM. It goes into the
 report and, through it, the paper. A second goal from the same meeting: use it to state **where the
@@ -23,13 +23,13 @@ a 1 m bridge across empty space). So the metric has to score, on the same scan, 
 
 | Quantity | Where | Notes |
 |---|---|---|
-| Point support of a model segment (share of 1 cm samples along the axis with a scan point within radius + 1.5 cm) | `tools/treeqsm/twig_check.py: support()` | length-weighted mean = `support`; length with support < 0.5 = `unsupported_len_m` |
+| Point support of a model segment (share of 1 cm samples along the axis with a scan point within radius + 1.5 cm) | `baselines/treeqsm/twig_check.py: support()` | length-weighted mean = `support`; length with support < 0.5 = `unsupported_len_m` |
 | Share of scan points within 2 cm of the model surface | `twig_check.py: explained()` | = `cloud_explained` |
-| Both, for ours / PyTLidar smoothed / hybrid, 46 trees (Dec 7) | `tools/treeqsm/hybrid.py: measures()` -> `work/hybrid/hybrid_summary.csv` | |
+| Both, for ours / PyTLidar smoothed / hybrid, 46 trees (Dec 7) | `baselines/hybrid/hybrid.py: measures()` -> `work/hybrid/hybrid_summary.csv` | |
 | Raw-cloud fragments (points linked within `LINK_M` = 0.12 m on `01_voxel40mm.ply`), `main_share`, `far_share`, gaps | `pipeline/validate_trees.py` -> `validation.json` | |
-| Hanging wood (part > 0.5 m below its attachment, >= 3% of the wood, mostly below it) | `validate_trees.hanging()`, same rule in `tools/hanging_figs.py`, `tools/render_scene.py` | `hanging_share` |
+| Hanging wood (part > 0.5 m below its attachment, >= 3% of the wood, mostly below it) | `validate_trees.hanging()`, same rule in `evaluation/hanging_figs.py`, `figures/render_scene.py` | `hanging_share` |
 | Mesh flying pieces (nothing within 20 mm) | `pipeline/check_mesh.py` -> `03_mesh_check.json` | |
-| TreeQSM cylinders -> node graph | `tools/treeqsm/compare.py: treeqsm_skeleton()` | MATLAB TreeQSM output only for the 6 comparison trees (`work/treeqsm/<tree>/treeqsm_cylinders.csv`; the ~50 other folders hold only `points.txt`); PyTLidar on 43 trees (`work/pytlidar/`). Not usable for B: it hangs every cylinder from its parent's end and second roots from the base, so loose pieces disappear |
+| TreeQSM cylinders -> node graph | `baselines/treeqsm/compare.py: treeqsm_skeleton()` | MATLAB TreeQSM output only for the 6 comparison trees (`work/treeqsm/<tree>/treeqsm_cylinders.csv`; the ~50 other folders hold only `points.txt`); PyTLidar on 43 trees (`work/pytlidar/`). Not usable for B: it hangs every cylinder from its parent's end and second roots from the base, so loose pieces disappear |
 | Our order rule on any graph | `pipeline/06_qsm.py: label()` | |
 
 The 6 comparison trees (two per plot): MIR1_T07, MIR1_T08, MIR2_T086, MIR2_T133, MIR3_T48, MIR3_T59
@@ -140,18 +140,18 @@ on `01_clean.ply` or `01_voxel40mm.ply` (the validator uses the voxel cloud).
 ## Checking the metric itself
 
 1. **Against my verdicts:** PCC should separate usable / borderline / reject (`reviews/MIR2.json`, `MIR3.json`;
-   MIR1 checks are in `plan.md`; `validation.json` holds the verdicts) at least as well as `far_share` does.
+   MIR1 was checked by eye on Oct 28, not recorded here; `validation.json` holds the verdicts) at least as well as `far_share` does.
 2. **Degradation:** thin the cloud (keep 50%, 25%, 10%) and hide one side; PCC should fall
    smoothly, not jump. This is also the degradation-test todo.
 3. **By eye:** a fate-coloured render per method for 3 trees (dense MIR1_T08, sparse MIR2_T133,
-   hanging MIR2_T181) with `tools/render_scene.py`: scan points coloured by fate.
+   hanging MIR2_T181) with `figures/render_scene.py`: scan points coloured by fate.
 4. **Limits stated:** everything is measured against the scan, not the real tree. It shows
    consistency with the data and plausibility, not truth; sizes (diameters, crotch) wait for the
    December field data.
 
 ## Plan
 
-1. `tools/quality_metric.py --trees ... | --plot ... | --all` computing A-D for every representation
+1. `evaluation/quality_metric.py --trees ... | --plot ... | --all` computing A-D for every representation
    available for a tree; writes `work/metrics/quality/<tree>.json` and a summary CSV (one row per
    tree x method).
 2. Run on the 6 trees, look at the numbers and the fate renders, fix the parameters.
@@ -161,7 +161,7 @@ on `01_clean.ply` or `01_voxel40mm.ply` (the validator uses the voxel cloud).
 
 ## First run (Nov 26, 6 comparison trees)
 
-`python tools/quality_metric.py --fig` (17 s) -> `work/metrics/quality/<tree>.json`,
+`python evaluation/quality_metric.py --fig` (17 s) -> `work/metrics/quality/<tree>.json`,
 `summary_comparison6.csv`, fate figures in `work/metrics/quality/figs/`. Methods: raw, treeqsm (MATLAB),
 pytlidar (raw cylinders), pytlidar_smooth, ours, hybrid. A1 and A2 match `twig_check.explained` /
 `support` exactly (same samples, same rule).
@@ -255,7 +255,7 @@ by eye.
 
 ## Deterministic limit: first numbers (Dec 7, all 286 trees)
 
-`python tools/quality_metric.py --all` (45 s) -> `work/metrics/quality/summary.csv`. New: per tree, the
+`python evaluation/quality_metric.py --all` (45 s) -> `work/metrics/quality/summary.csv`. New: per tree, the
 **reach curve** = share of the scan reachable from the base piece when gaps up to h can be bridged
 (`reach_<h>`; per point the minimax hop through the scan, `reach_hop()`).
 
@@ -286,13 +286,13 @@ and the hybrid were run on T16 / T51 / T56 for this (PyTLidar now on 46 trees);
 | T11 | 0.68 / **0.89** / 0.87 | 0.68 / 0.93 / 0.89 | 0.21 / 0.09 / 0.11 |
 
 T51 ours: 23% of the scan joined badly. T16 hybrid: 22% joined badly (graft), so its PCC drops below
-ours although it covers more. Against the photos (`docs/photo_analysis.md`, "Done: comparison") the
+ours although it covers more. Against the photos (`docs/notes/photo_analysis.md`, "Done: comparison") the
 ranking is the same: PyTLidar first, the hybrid close, ours last, on recall and precision; so the
 scan-based coverage gap of ours is real, not an artefact of comparing against blurred points.
 
 ## Classical limit: definition and tests (Dec 7)
 
-`tools/classical_limit.py gaps | hanging | sweep | report` -> `work/metrics/classical/` (`gaps.csv`,
+`evaluation/classical_limit.py gaps | hanging | sweep | report` -> `work/metrics/classical/` (`gaps.csv`,
 `hanging.csv`, `sweep.csv`, `report.json`, `figs/classical_limit.png`). Read only on the pipeline: stage 2
 is rerun in scratch folders, nothing in the tree folders changes.
 
@@ -554,7 +554,7 @@ route+grav` and `trial` (the whole pipeline).
 
 ### Metric v1: shape checks (Dec 8)
 
-`pipeline/shape_checks.py`, used by `tools/quality_metric.py` (C5) and by the route-links guard.
+`pipeline/shape_checks.py`, used by `evaluation/quality_metric.py` (C5) and by the route-links guard.
 
 - **Kept: U-turns** (135°, at 0.2 m and 0.5 m). At least one in 8-10% of the 40 dense usable trees. On
   the judged trees they sided with the user in 3 of the 4 where the check fired differently between the
@@ -755,8 +755,8 @@ On the 46 PyTLidar trees, share of scan points within 2 cm of each model's surfa
   plausible tree.** It is kept as a secondary "surface fit" line (comparable with the literature), not
   the headline. What is open in our cleaning is the *removal* side (5.8 pp; real limbs on sparse MIR2
   trees), not the radii.
-- **Our own evaluation instead: `docs/scorecard.md`** (`tools/scorecard.py`, Dec 8).
-- Follow-ups the same day (docs/scorecard.md): the removal side was calibrated (scan-link exception in the
+- **Our own evaluation instead: `docs/notes/scorecard.md`** (`evaluation/scorecard.py`, Dec 8).
+- Follow-ups the same day (docs/notes/scorecard.md): the removal side was calibrated (scan-link exception in the
   bridge rule: cut-off scan missed 5.6 -> 4.8%), and the pipe ratio fixed (side branches start at their own
   radius; thin wood takes the pipe model): 0.63 -> 0.87, volume -9%. Graph models now give a side
   branch's first edge its own radius, which lowers PCC slightly (ours 52.0 -> 51.1%).
