@@ -315,6 +315,245 @@ current trunks too. F1, median per photo:
 - Remaining mask faults: specks at the trunk foot, dry soil on T56, dark limbs at T51 11 deg.
 - This measures where the wood is, not whether branches connect correctly (`docs/scorecard.md`).
 
+### Why ours loses: centre lines off by a limb radius (Dec 14)
+
+**Swap test** (our tree, one ingredient replaced; every 10th photo; F1 T51 / T16 / T56 / T11):
+
+| version | F1 | volume |
+|---|---|---|
+| ours | 0.739 / 0.731 / 0.696 / 0.716 | 155 / 340 / 348 / 145 l |
+| ours with PyTLidar's radii | 0.750 / 0.738 / 0.689 / 0.732 | 197 / 329 / 285 / 144 l |
+| ours moved onto PyTLidar's axis | 0.780 / 0.771 / 0.724 / 0.756 | 162 / 357 / 366 / 151 l |
+| PyTLidar | 0.834 / 0.823 / 0.764 / 0.830 | 223 / 342 / 261 / 134 l |
+
+- Radii are fine (agrees with the Dec 8 allometry result); the axes are not: median 3-4 cm from PyTLidar's on
+  limbs > 4 cm, about one limb radius. Photos are independent of the scan, so this is not "fitting the noise".
+- **Where it comes from** (limbs 4-8 cm, median distance to PyTLidar's axis): slice centroids 1.5-2.0 cm, after the
+  3 Laplacian passes of `02_skeleton.smooth_positions` 2.2-3.1, final 2.6-3.7. The smoothing cuts corners at
+  bends and forks; one-sided centroids (the Dec 7 explanation) are only part of it.
+- **Prototype H** (`work/photos/MIR3/axis_fix_2026-12-14/`, pipeline unchanged): (1) non-shrinking Taubin
+  smoothing, forks fixed; (2) after 02b, move each node across its branch until its bark points lie one
+  (unchanged) radius away, moves averaged along the wood. Every 5th photo, now -> H (PyTLidar):
+
+  | | T51 | T16 | T56 | T11 |
+  |---|---|---|---|---|
+  | photo F1 | 0.739 -> 0.784 (0.837) | 0.737 -> 0.769 (0.832) | 0.711 -> 0.739 (0.782) | 0.716 -> 0.740 (0.830) |
+  | axis off, cm | 3.0 -> 1.9 | 3.7 -> 2.2 | 3.0 -> 1.9 | 3.0 -> 1.6 |
+  | invented share | 0.21 -> 0.15 | 0.28 -> 0.22 | 0.18 -> 0.14 | 0.26 -> 0.20 |
+  | PCC | 0.50 -> 0.63 | 0.36 -> 0.44 | 0.61 -> 0.72 | 0.66 -> 0.75 |
+  | U-turns | 0 -> 0 | 5 -> 4 | 0 -> 0 | 0 -> 0 |
+
+  Closes 21-46 % of the gap. Without averaging the moves (G) F1 is 0.758-0.800 but branches wiggle (bends
+  > 60 deg 11-16 % -> 20-23 %) and T51's joined-well coverage falls to 0.82. The rest of the gap is mostly recall.
+- Open: adopt H (needs 02, 02b, 06 and validation on all 286 trees, the scorecard and its cuts); the T51 trunk line
+  is not better (slightly left of the photo's trunk). Tuned on four MIR3 trees only: check MIR1 and MIR2.
+
+### What else is wrong: one suspect at a time, then combined (Dec 15)
+
+Photo F1, mean of the four trees, every 10th photo (scripts and outputs in `work/photos/MIR3/axis_fix_2026-12-14/`:
+`var.py` rebuilds stage 2 + 2b in memory with each suspect switched). Volume ~ TCSA on the 109 usable trees with
+the trunk measured as stage 6 does (outline, the same for every version) + each version's wood above the crotch zone.
+
+| version | photo F1 | median volume | volume ~ TCSA R² (sd) | branch wood R² (sd) |
+|---|---|---|---|---|
+| current pipeline | 0.721 | 86 l | 0.59 (0.37) | 0.31 (0.54) |
+| H: centre lines fixed | 0.753 | 83 l | 0.57 (0.40) | 0.30 (0.58) |
+| + keep tip stubs, no pipe model | 0.774 | 88 l | 0.56 (0.41) | 0.30 (0.55) |
+| + no slice merging, 25 mm cloud, 4 cm slices ("A") | 0.782 | 65 l | 0.57 (0.40) | 0.28 (0.58) |
+| **A + radius re-measured (35th percentile)** | **0.793** | 65 l | 0.56 (0.39) | 0.27 (0.53) |
+| A + radius re-measured (median) | 0.803 | 81 l | 0.50 (0.40) | 0.26 (0.50) |
+| PyTLidar | 0.813 | | | |
+
+Single suspects on H (photo F1): radius re-measured +0.027, no removal rules +0.018 (+29 m on T51; half of it tip
+stubs), no pipe model +0.013, 25 mm / 4 cm slices +0.010, no merging +0.008; resampling and re-centring before it
+~0. Plausibility of every version on the 4 trees: no U-turns, at most 2 implausible bridges, invented wood
+0.21 -> 0.06-0.08.
+
+- The robust spread (sd) hardly moves with any version: R² changes mostly through the slope, not the scatter.
+  Branch-wood R² is 0.26-0.31 for all: allometry cannot choose between them; the photos can.
+- Re-measuring with the median overshoots (precision 0.896 vs PyTLidar 0.913 at the same recall); the 35th
+  percentile keeps precision (0.906) and R².
+- Proposed set: A + radius 35th percentile. Not yet checked: the scorecard cuts (no merging and finer slices
+  change stage 2), MIR1 / MIR2, the pipe ratio (dropping the pipe model undoes the Dec 8 fix: recalibrate it
+  rather than drop it), meshes. The volume drop (86 -> 65 l median) changes every reported volume.
+
+### Into the pipeline as options; trunk kinks (Dec 15)
+
+The set is in `02_skeleton.py` / `02b_clean_skeleton.py` as options; the defaults reproduce the current output
+exactly (checked node for node on T51), and the options reproduce the prototype (raw skeleton identical; 2 of
+2397 final nodes differ, from the 0.1 mm rounding of `02_skeleton_raw.json`).
+
+First full-pipeline tree (T51) found a fault the photo score cannot see: the main path dropped 9 cm at the crotch
+(0.93 -> 1.06 -> 0.97 m), so stage 6 put the major fork at a twig and counted 1 scaffold (main run: 3). Taubin
+with forks held still keeps a low fork node low. Main-path step-downs > 3 cm below 2.5 m in the raw skeleton, 40
+usable trees (4 photo trees + 36 random): current pipeline 10, set with Taubin forks fixed 14, with Laplacian 8,
+**with Taubin moving forks too (`--smooth taubin-forks`) 8**, at the same photo F1 (0.793; Laplacian + re-centring
+0.791: the re-centring carries the gain, not the smoother). T51 now has 2 scaffolds: a 14% limb leaves at 1.01 m
+and the other 84% splits ~10 cm higher, beyond the rule's 0.25 trunk diameters; no hand label for T51, so the
+crotch/scaffold labels on the full run decide.
+
+Full run: `work/variants/axis_fix/` (`tools/variant.py`, `run_all_checks.sh`: every tree, then eval_labels,
+scorecard score / cuts / report, photo comparison, all inside the variant folder).
+
+### Full run: variant vs main (Dec 15)
+
+All 286 trees, then every check (`work/variants/axis_fix/compare_main.py` -> `compare_main.txt`).
+
+| | main | variant |
+|---|---|---|
+| photos, all 287, F1 ours (PyTLidar 0.822) | 0.726 | **0.801** |
+| photos: recall / precision / width ratio | 0.629 / 0.864 / 0.86 | 0.727 / 0.898 / 0.96 |
+| cuts right, 0.2 / 0.5 / 1.0 m gap (46 trees) | 76 / 49 / 21% | 75 / 56 / 20% |
+| volume ~ TCSA R² (spread), 46 trees / all | 0.66 (0.38) / 0.63 (0.40) | 0.70 (0.43) / 0.64 (0.41) |
+| branch volume ~ TCSA R², 46 trees / all | 0.40 / 0.33 | 0.51 / 0.39 |
+| median volume, 46 trees / all | 110 / 44 l | 70 / 38 l |
+| invented wood share (all) | 0.43 | 0.37 |
+| U-turns / implausible bridges / hanging trees > 5% (all) | 0.4 / 1.6 / 34 | 0.5 / 1.6 / 30 |
+| PCC (all) | 47.2% | 60.1% |
+| pipe ratio median (pipe model off in the variant) | 0.86 | **0.62** |
+| crotch vs labels, rule as is: MAE / within 10 cm | 7.9 cm / 78% | 10.7 cm / 70% |
+| crotch, leave-one-plot-out tuning: MAE / within 10 cm | 16.6 cm / 60% | 16.5 cm / 63% |
+| skeleton fork vs crotch label, MAE | 20.8 cm | 13.5 cm |
+| scaffold count exact / over / under (59 labels) | 68 / 12 / 20% | 66 / 7 / 27% |
+
+- Crotch: the cloud estimates are unchanged; the skeleton fork is lower and closer to the label, so the rule's
+  fallback (fork - FORK_BIAS_M 0.2) now lands low. Tuned on all plots the variant wants FORK_BIAS_M 0.1
+  (MAE 8.5 cm, 78% within 10 cm); cross-validated both runs are equal.
+- Scaffolds: more counted short (T51 kind: limbs split in steps ~10 cm apart, beyond the 0.25 trunk diameters).
+- Verdicts: 44 change, all MIR2 / MIR3 and all upwards in size (16 borderline -> usable, 5 young -> usable, 16
+  young -> borderline): the size gate (wood_m >= 20.5 m) was calibrated on the old skeletons; tip stubs add
+  30-40% length. Recalibrate, or gate on length without tip stubs.
+- To do before switching the defaults: pipe model recalibrated, FORK_BIAS_M, size gate, scaffold look-ahead, a
+  look in Blender at the trees whose verdict or scaffold count changed.
+
+### Calibrations and a sturdier scaffold rule (Dec 15)
+
+Set in the variant (`options.json` "constants", read by `pipeline_paths.apply_constants`; the main run unchanged):
+- Pipe model kept, exponent 0.37 (the scan's own radius ~ growth length relation, Dec 8) instead of 0.5. Median
+  pipe ratio on the 46 PyTLidar trees / photo F1 (4 trees, every 10th photo): none 0.59 / 0.793, 0.5 0.86 / 0.775,
+  0.43 0.87 / 0.779, **0.37 0.84 / 0.783**; thresholds 1.5 cm instead of 2 cm: 0.76-0.77 / 0.783-0.785.
+- FORK_BIAS_M 0.2 -> 0.1 (tuned on all plots; both runs equal cross-validated).
+- Validator wood limits 12.5 / 16 m -> 16.7 / 21.4 m: x 1.336, the median new / old wood length on the 121 trees
+  with 8-25 m (IQR 1.27-1.38, same on MIR2 and MIR3). Calibration trees: T09 passed, T33 borderline, T04,
+  MIR1_T05, T11 too small as labelled (MIR1_T05 is missed today); MIR3_T01 slips through, as today.
+
+Scaffold counts change on 56 non-rejected trees (pages: `work/variants/axis_fix/scaffold_changes/`); on the 15
+labelled ones main is right 10, the variant 7. The count follows where the skeleton puts the fork (MIR2_T025: no
+merging lets the arms part at the fork, 2 -> 3; T51: a split in two steps, 3 -> 2). Two rules that read the
+definition on the tree instead were tried (`work/variants/axis_fix/scaffold_rule/`), right (incl. "or N") on the
+59 labelled trees with the label's crotch:
+
+| rule | main skeleton | variant skeleton |
+|---|---|---|
+| current: first major fork + 0.25 D (tuned on the labels) | 0.75 | 0.69 |
+| cloud: separate pieces >= min width in a 5 cm shell at R around the trunk head | 0.44 (cloud only) | |
+| skeleton edges crossing the sphere R, >= min width | 0.29 | 0.32 |
+
+Both undercount: where the labels see two limbs, the cloud at R (15 cm) is usually still one piece 21-26 cm wide
+(two touching limbs), on MIR2 only 14-76 points; the skeleton forks where the points part, beyond R. The labels
+count limbs whose outlines diverge inside the limit, earlier than any gap in the data. Retuning the current rule's
+look-ahead does not close the gap (exact, 0-2 D: main 0.59-0.69, variant 0.56-0.66; leave-one-plot-out 0.69 vs
+0.64): the variant costs 2-4 of the 59 trees on scaffold counts.
+
+### Calibrated variant, full run (Dec 15)
+
+`work/variants/axis_fix/compare_main.txt` (before the calibrations: `compare_main_before_calibration.txt`).
+
+| | main | variant, calibrated |
+|---|---|---|
+| photos, all 287, F1 (PyTLidar 0.822) | 0.726 | **0.791** |
+| cuts right 0.2 / 0.5 / 1.0 m (46 trees) | 76 / 49 / 21% | 75 / 56 / 20% |
+| volume ~ TCSA R² (spread), 46 trees / all | 0.66 (0.38) / 0.63 (0.40) | 0.72 (0.39) / 0.67 (0.33) |
+| branch volume ~ TCSA R², 46 / all | 0.40 / 0.33 | 0.54 / 0.40 |
+| median volume, 46 trees / all | 110 / 44 l | 69 / 36 l |
+| pipe ratio, 46 / all | 0.87 / 0.86 | 0.84 / 0.81 |
+| invented wood, implausible bridges, U-turns (all) | 0.43, 1.6, 0.4 | 0.38, 1.6, 0.5 |
+| crotch vs labels: MAE / within 10 cm | 7.9 cm / 78% | 8.7 cm / 79% |
+| scaffolds exact (59 labels) | 68% | 66% |
+| verdicts changed | | 9 (MIR2_T038, MIR3_T64 borderline -> usable; 4 borderline -> young; 3 young -> borderline) |
+
+Widths at the same sites in both runs (PyTLidar's edges, >= 3 views; model / photo diameter, median):
+
+| photo diameter | sites | main | variant | PyTLidar | ours missing there: main / variant |
+|---|---|---|---|---|---|
+| 0-2 cm | 2104 | 0.84 | 0.95 | 1.13 | 15% / 6% |
+| 2-5 cm | 1630 | 0.95 | 0.79 | 0.86 | 13% / 3% |
+| 5-10 cm | 73 | 0.58 | 0.43 | 0.48 | 14% / 4% |
+
+(The summary's width ratio, 0.86 -> 0.78, mixes in the variant's own extra sites: compare at common sites.)
+The variant has the wood in the right place and thin wood at the right width, but limbs of 2-10 cm are now thinner
+than the photos: the 35th percentile was chosen on my own volume ~ TCSA check (allo.py), which the scorecard does
+not confirm (its R² rises with the variant). Next: the median (50th) on the full run.
+
+### Median radius, full run (Dec 15)
+
+`work/variants/axis_fix_p50/`: the calibrated variant with `--radius-from-bark 50` instead of 35, everything else
+the same. Three-way table: `work/variants/compare3.md` (`work/variants/compare3.py`).
+
+| | main | 35th pct | median |
+|---|---|---|---|
+| photos F1 (recall / precision) | 0.726 (0.63 / 0.86) | 0.791 (0.71 / 0.91) | **0.805** (0.74 / 0.89) |
+| width model/photo at common sites, 0-2 / 2-5 / 5-10 cm | 0.84 / 0.95 / 0.58 | 0.95 / 0.79 / 0.43 | 1.19 / 0.98 / 0.53 |
+| cuts right 0.2 / 0.5 / 1.0 m (46 trees) | 76 / 49 / 21% | 75 / 56 / 20% | 75 / 54 / 20% |
+| volume ~ TCSA R², 46 / all | 0.66 / 0.63 | 0.72 / 0.67 | 0.73 / 0.68 |
+| branch volume ~ TCSA R², 46 / all | 0.40 / 0.33 | 0.54 / 0.40 | 0.55 / 0.45 |
+| median volume, 46 / all | 110 / 44 l | 69 / 36 l | 93 / 49 l |
+| pipe ratio, 46 / all | 0.87 / 0.86 | 0.84 / 0.81 | 0.78 / 0.76 |
+| invented wood / coverage / PCC (all) | 0.43 / 90.1% / 47% | 0.38 / 91.8% / 59% | 0.36 / 92.3% / 64% |
+| crotch MAE / within 10 cm | 7.9 cm / 78% | 8.7 cm / 79% | 8.2 cm / 81% |
+| scaffolds exact / over / under (59) | 68 / 12 / 20% | 66 / 7 / 27% | 66 / 7 / 27% |
+| verdicts changed vs main | | 9 | the same 9 |
+
+The median brings 2-5 cm limbs back to the photo width (0.98) and gains on every whole-tree number (photo F1, R²,
+coverage, crotch); 5-10 cm limbs stay thin (0.53, close to main's 0.58 and PyTLidar's 0.48: the few big limbs
+the photos resolve are partly hidden by foliage). The cost: twigs under 2 cm are now 19% too wide (PyTLidar 13%),
+and the pipe ratio falls to 0.76-0.78 (children thinner than their parent: the median widens the thicker parts
+more than the twigs). Photo widths are experimental (Dec 7 check: ~60% of single measurements right) and a 1 cm
+twig is only ~6 pixels across (1.6 mm a pixel at 6 m), so 1.19 is the least certain number in the table; the
+pipe model sets most of that wood anyway. Choice: the median.
+Scaffold counts: the two variants differ on one tree only, MIR3_T56 (showcase; labelled 2, main 2, 35th 3,
+median 4), so `work/variants/axis_fix/scaffold_changes/` still shows the right trees.
+
+Why scaffold counts move (MIR2_T040, Dec 16): main's skeleton (6 cm slices, Laplacian, forks fixed) puts all three
+limbs on one node at 1.19 m, 17 cm above the labelled crotch (1.02 m); the new skeleton (4 cm slices) puts the first
+fork at 1.01 m and the second, on the big limb, at 1.09 m. The rule looks 0.25 trunk diameters (2.5 cm here) past
+the first fork, so it counts 2. Same cloud, finer slices: two forks 8 cm apart instead of one. A longer look-ahead
+(1 trunk diameter) fixes T040 and 5 other 3-labels but breaks 7 2-labels (exact 0.66 either way); a minimum limb
+width (definition 2.1, D/3 or 5 cm) only lowers both skeletons (median: 0.66 -> 0.59 at 1x). The cloud at R
+(`scaffold_rule/scores.csv`) gives T040 1-2 pieces: three limbs leaving together vs one limb dividing just above
+is the definition's own borderline, and the skeleton alone does not separate them.
+
+### The default since Dec 16
+
+The median-radius set is the pipeline default (stage 2 and 2b argument defaults, FORK_BIAS_M 0.1, GL_EXPONENT 0.37,
+wood limits 16.7 / 21.4 m); flags to switch each part off are in the scripts' docstrings. All trees rebuilt
+(`work/rerun_2026-12-16.sh`, logs `work/logs_rerun_2026-12-16/`): skeletons, QSM graphs, tree metrics and verdicts
+identical to `axis_fix_p50` on 286/286 trees, photo summary identical. The run before, with the flags to rebuild it:
+`work/_archive/main_2026-12-15/`. Two fixes on the way: packages failed where `tree.glb` was a hard link to the tree's
+`04_tree.glb` (04_package.py now replaces the file); the cuts test reused cut skeletons built by the old defaults
+(scorecard.py now rebuilds a cut when stage 2 / 2b code or options change, `cut_key.txt`).
+
+### Rejects against their cloud (Dec 16)
+
+`work/variants/axis_fix_p50/rejects/page_01..12.png` (+ `rejects.csv`, script `rejects.py`): the validator's 4 cm
+cloud with the far fragments in red, next to the median-radius model with its hanging parts in red. All 46 rejects
+come from the cloud check (`far_share` > 22%; 11 more also too small) or a manual review (MIR2_T062 double trunk, MIR3_T04);
+hanging wood never decides a verdict. 5 were checked in Unity on Oct 29 (MIR3 T44, T24, T62, T66, T14: rightly
+rejected) and MIR1 T02, T12 were in the Oct 28 calibration ("bad, gaps"); 26 others, all MIR2 and rejected on gaps
+alone, nobody has looked at. In most of them the red pieces are the tree's own outer crown cut off by scan gaps (the main piece
+is often only trunk and lower limbs), and the model joins them with little hanging wood (<= 5% on 14 of the 26); in a
+few the far pieces are a neighbour (MIR2_T159: half of it, 50% hanging). The threshold was set when stage 2 joined
+fragments worse; a check on the model itself (hanging, implausible bridges, invented wood) may now be fairer.
+
+### PyTLidar vs ours, same 46 trees (Dec 16)
+
+Photos (4 showcase trees, median over views): F1 ours 0.813, PyTLidar 0.827, hybrid 0.795, scan 0.864 (ceiling).
+Same recall (0.75 vs 0.76); the gap is precision (0.89 vs 0.91): ours draws wood where the photo has none, the
+likely place being the joins across scan gaps, which PyTLidar does not make (38 loose pieces per tree, 22% of the
+scan modelled loose). Structure (scorecard, 46 trees): cuts right at 0.2 m 75% vs 15%, volume ~ TCSA R² 0.73 vs
+0.61, U-turns 0.5 vs 12.8 per tree, coverage joined well 93% vs 73%, PCC 70% vs 60%. Widths per tree, 0-2 cm:
+ours 1.00-1.18, PyTLidar 1.10-1.20; absolute error 6.5-7.4 vs 4.3-5.5 mm.
+
 ## Next steps
 
 ### 1. Exact camera poses
