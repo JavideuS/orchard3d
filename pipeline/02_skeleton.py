@@ -17,17 +17,23 @@ Method (Verroust & Lazarus 2000, as used by TreeQSM):
      scan gap) gets a penalised link from its bottom to wood below, across gaps up to
      --gravity-gap-m, so it is reached from below as it grows.
   3. Slice by geodesic distance; split each slice into connected clusters.
-     Clusters of the same slice that overlap (arcs of one hollow limb ring)
-     are merged, which removes the parallel "diamond" chains.
+     With --merge (the default until Dec 16), clusters of the same slice that overlap (arcs of one hollow
+     limb ring) are merged, which removes the parallel "diamond" chains but pulls nearby forks together.
   4. Parent of a cluster = the cluster its shortest path to the base comes from.
-  5. Smoothing of node positions along the tree (default 3 passes).
+  5. Smoothing of node positions along the tree (default since Dec 16: 1 Taubin iteration, forks free to move,
+     tips and root fixed). Laplacian smoothing (3 passes, the default until then) cuts corners at bends and forks
+     (limb axes 2-4 cm off the bark's centre, docs/photo_analysis.md, Dec 14); Taubin does not shrink.
   6. Radius from the full-resolution points in the plane across the branch: a robust
      circle fit where the bark shell is resolved (recovers half rings seen from above,
      and re-centres the node), else the median distance to the axis.
 
 Usage:
     python pipeline/02_skeleton.py work/<Tree_ID> [--cloud 01_voxel40mm.ply]
-        [--smooth-iters 3] [--no-merge] [--bridge route|chain|main] [--out 02_skeleton_raw] [--plot]
+        [--smooth-iters 1] [--smooth laplacian|taubin|taubin-forks] [--merge] [--bridge route|chain|main]
+        [--voxel-m 0.025] [--bin-m 0.04] [--k 16] [--max-edge-m 0.12] [--out 02_skeleton_raw] [--plot]
+  --voxel-m other than 0.04 with the default --cloud: the working cloud is made from --ref at that voxel size
+  (in memory, open3d's voxel_down_sample as 01_prepare). Defaults changed Dec 16 (see VOXEL_M); the run before:
+  --voxel-m 0.04 --bin-m 0.06 --k 10 --merge --smooth laplacian --smooth-iters 3.
 
 Writes into the work dir:
     <out>.json    nodes {id, xyz, radius, parent, level, n_points}
@@ -44,6 +50,17 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components, dijkstra
 from scipy.spatial import cKDTree
 
+# Defaults since Dec 16 (docs/photo_analysis.md, "Median radius, full run"): finer working cloud and slices, Taubin
+# smoothing with forks free, no cluster merging; limb axes 3-4 cm closer to the bark's centre, photo F1 0.73 -> 0.81.
+# Until Dec 15: --voxel-m 0.04 (the 01_voxel40mm.ply file) --bin-m 0.06 --k 10 --merge --smooth laplacian
+# --smooth-iters 3 (work/_archive/main_2026-12-15/README.md).
+VOXEL_M = 0.025         # working cloud spacing (made in memory from 01_clean.ply; 0.04 = the 01_voxel40mm.ply file)
+BIN_M = 0.04            # slice width
+K_DEFAULT = 16          # kNN graph neighbours
+MAX_EDGE_M = 0.12       # kNN edges longer than this are dropped
+SMOOTH_DEFAULT = "taubin-forks"
+SMOOTH_ITERS_DEFAULT = 1
+# Before Dec 16 (still used by tools/classical_limit.py): k, edge and slice width relative to the voxel size
 K_NEIGHBOURS = 10
 MAX_EDGE_FACTOR = 3.0   # kNN edges longer than this x voxel size are dropped
 BIN_FACTOR = 1.5        # slice width = this x voxel size
@@ -59,7 +76,7 @@ BRIDGE_ANGLE_WEIGHT = 1.0  # link cost = gap x (1 + this x (1 - |cos|) to the br
 BRIDGE_DIR_RADIUS_M = 0.15 # branch direction at a link end: PCA of the piece's points within this
 BRIDGE_ELONGATION = 3.0    # ...used only if clearly elongated (l1 > this x l2)
 BRIDGE_SEARCH_M = 1.5      # candidate links between pieces up to this gap
-DEFAULT_SMOOTH_ITERS = 3
+DEFAULT_SMOOTH_ITERS = 3    # Laplacian passes before Dec 16 (tools/classical_limit.py); the CLI default: SMOOTH_ITERS_DEFAULT
 GRAV_GAP_M = 0.5          # gravity links (see gravity_links): longest gap bridged below a hanging part...
 GRAV_PENALTY = 2.0        # ...each costs this x its length in the shortest-path search
 GRAV_MIN_DESCENT_M = 0.3  # a point "hangs" when its path from the base comes down this far after its highest point
@@ -77,6 +94,11 @@ ROUTE_MIN_POINTS = GRAV_MIN_POINTS  # pieces smaller than this are crumbs: chain
 
 def load_points(path):
     return np.asarray(o3d.io.read_point_cloud(str(path)).points)
+
+
+def bin_m_of(args):
+    """Slice width: --bin-m, or (0 / not given, as tools/classical_limit.py) BIN_FACTOR x the voxel size."""
+    return getattr(args, "bin_m", None) or BIN_FACTOR * args.voxel_m
 
 
 def knn_graph(pts, k, max_edge):
@@ -377,6 +399,21 @@ def cluster_parents(cluster, geo, pred):
     return parent
 
 
+def taubin_positions(xyz, parent, iters, lam=0.5, mu=-0.53, rounds=10, forks=False):
+    """Taubin smoothing (a shrink step, then an inflate step): smooths zigzags without pulling bends inwards.
+    Root and tips stay; forks stay too unless forks=True (a fork node sitting low between its limbs then moves:
+    fixed forks keep step-downs in the trunk, Dec 15)."""
+    n = len(parent); c = np.flatnonzero(parent >= 0)
+    adj = coo_matrix((np.ones(2 * len(c)), (np.r_[c, parent[c]], np.r_[parent[c], c])), shape=(n, n)).tocsr()
+    deg = np.asarray(adj.sum(1)).ravel()
+    movable = (parent >= 0) & ((deg == 2) | (forks & (deg > 2)))
+    xyz = xyz.copy()
+    for k in range(2 * rounds * iters):
+        f = lam if k % 2 == 0 else mu
+        xyz[movable] += f * (adj @ xyz / np.maximum(deg, 1)[:, None] - xyz)[movable]
+    return xyz
+
+
 def smooth_positions(xyz, parent, iters):
     """Laplacian smoothing over the tree; root and tips stay fixed."""
     n = len(parent)
@@ -499,7 +536,8 @@ def build_skeleton(pts, ref, rows, cols, d, bridge, args):
     gravity = []
     if args.gravity_gap_m > 0:
         graph, gravity = gravity_links(pts, graph, base, args.gravity_gap_m)
-    cluster, level, geo, pred = level_set_clusters(pts, graph, base, BIN_FACTOR * args.voxel_m)
+    bin_m = bin_m_of(args)
+    cluster, level, geo, pred = level_set_clusters(pts, graph, base, bin_m)
     n_before_merge = cluster.max() + 1
     merged = 0
     if not args.no_merge:
@@ -520,7 +558,11 @@ def build_skeleton(pts, ref, rows, cols, d, bridge, args):
     _, nearest = cKDTree(pts).query(ref)  # each full-res point inherits its nearest working point's cluster
     radii, centroids, fitted = estimate_radii(centroids, parent, cluster[nearest], ref)
     if args.smooth_iters:
-        centroids = smooth_positions(centroids, parent, args.smooth_iters)
+        mode = getattr(args, "smooth", "laplacian")
+        if mode == "laplacian":
+            centroids = smooth_positions(centroids, parent, args.smooth_iters)
+        else:
+            centroids = taubin_positions(centroids, parent, args.smooth_iters, forks=mode == "taubin-forks")
     return SimpleNamespace(bridged=bridged, base=base, base_slice_total=base_slice_total, gravity=gravity,
                            cluster=cluster, level=level, n_before_merge=n_before_merge, merged=merged, parent=parent,
                            n_cl=n_cl, counts=counts, centroids=centroids, cl_level=cl_level, root=root,
@@ -532,10 +574,19 @@ def main():
     ap.add_argument("work_dir", type=Path)
     ap.add_argument("--cloud", default="01_voxel40mm.ply", help="working cloud in the work dir")
     ap.add_argument("--ref", default="01_clean.ply", help="full-resolution cloud for radii")
-    ap.add_argument("--voxel-m", type=float, default=0.04, help="spacing of the working cloud")
-    ap.add_argument("--smooth-iters", type=int, default=DEFAULT_SMOOTH_ITERS,
-                    help="Laplacian smoothing passes (0: off)")
-    ap.add_argument("--no-merge", action="store_true", help="keep overlapping same-level clusters")
+    ap.add_argument("--voxel-m", type=float, default=VOXEL_M, help="spacing of the working cloud")
+    ap.add_argument("--smooth-iters", type=int, default=SMOOTH_ITERS_DEFAULT,
+                    help="smoothing iterations (0: off; Laplacian: passes, Taubin: 10 rounds each)")
+    ap.add_argument("--smooth", choices=["laplacian", "taubin", "taubin-forks"], default=SMOOTH_DEFAULT,
+                    help="laplacian: the original (cuts corners); taubin: no shrinking, forks and tips fixed; "
+                         "taubin-forks (default): forks move too")
+    ap.add_argument("--bin-m", type=float, default=BIN_M, help="slice width")
+    ap.add_argument("--k", type=int, default=K_DEFAULT, help="kNN graph neighbours")
+    ap.add_argument("--max-edge-m", type=float, default=MAX_EDGE_M, help="longest kNN edge")
+    ap.add_argument("--merge", dest="no_merge", action="store_false",
+                    help="merge overlapping same-level clusters (the default until Dec 16)")
+    ap.add_argument("--no-merge", dest="no_merge", action="store_true", help="keep them (default)")
+    ap.set_defaults(no_merge=True)
     ap.add_argument("--bridge", choices=["route", "chain", "main"], default="route",
                     help="route: limb pieces join where their route from the base is shortest (default since Dec 8, "
                          "route_links); chain: pieces linked through each other (default until Dec 8); main: each "
@@ -546,11 +597,15 @@ def main():
     ap.add_argument("--plot", action="store_true")
     args = ap.parse_args()
 
-    pts = load_points(args.work_dir / args.cloud)
     ref = load_points(args.work_dir / args.ref)
+    if args.voxel_m != 0.04 and args.cloud == "01_voxel40mm.ply":   # another working resolution, from the full cloud
+        pts = np.asarray(o3d.io.read_point_cloud(str(args.work_dir / args.ref)).voxel_down_sample(args.voxel_m).points)
+    else:
+        pts = load_points(args.work_dir / args.cloud)
     n = len(pts)
 
-    rows, cols, d = knn_graph(pts, K_NEIGHBOURS, MAX_EDGE_FACTOR * args.voxel_m)
+    max_edge = args.max_edge_m or MAX_EDGE_FACTOR * args.voxel_m     # 0: relative to the voxel (before Dec 16)
+    rows, cols, d = knn_graph(pts, args.k, max_edge)
     bridge = {"chain": chain_components, "main": bridge_components, "route": route_links}[args.bridge]
     S = build_skeleton(pts, ref, rows, cols, d, bridge, args)
     bridged, base, base_slice_total, gravity = S.bridged, S.base, S.base_slice_total, S.gravity
@@ -578,8 +633,8 @@ def main():
               "parent": int(parent[c]), "level": int(cl_level[c]), "n_points": int(counts[c])}
              for c in range(n_cl)]
     out = {"source_cloud": args.cloud, "params": {
-        "k": K_NEIGHBOURS, "max_edge_m": MAX_EDGE_FACTOR * args.voxel_m,
-        "bin_m": BIN_FACTOR * args.voxel_m, "merge": not args.no_merge,
+        "k": args.k, "max_edge_m": max_edge, "voxel_m": args.voxel_m, "smooth": args.smooth,
+        "bin_m": bin_m_of(args), "merge": not args.no_merge,
         "smooth_iters": args.smooth_iters, "gravity_gap_m": args.gravity_gap_m}, "stats": stats, "nodes": nodes}
     (args.work_dir / f"{args.out}.json").write_text(json.dumps(out))
     save_obj_polylines(args.work_dir / f"{args.out}.obj", centroids, parent)

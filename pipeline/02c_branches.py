@@ -69,7 +69,10 @@ CROTCH_BASE_R_M = 0.25  # the trunk is seeded with the lowest points within this
 CROTCH_UNCERTAIN_M = 0.25  # crotch flagged uncertain if the trunk widens this much below the separation
 # tuned on 43 hand labels (Nov 18, tools/eval_labels.py --tune): MAE 0.09 m fitted; leave-one-plot-out
 # MIR1 0.06, MIR3 0.09, given 0.22, MIR2 0.31 (the false-split fallback is only learnable from MIR2)
-CROTCH_RULE_PARAMS = {"WIDEN_FACTOR": 1.3, "WIDEN_OFFSET_M": 0.0, "FALSE_SPLIT_M": 0.25, "FORK_BIAS_M": 0.2}
+CROTCH_RULE_PARAMS = {"WIDEN_FACTOR": 1.3, "WIDEN_OFFSET_M": 0.0, "FALSE_SPLIT_M": 0.25, "FORK_BIAS_M": 0.1}
+# FORK_BIAS_M 0.2 until Dec 16; 0.1 retuned on the Dec 16 skeleton (eval_labels --tune: fork 13.5 cm off the labels)
+from pipeline_paths import apply_constants  # noqa: E402
+apply_constants("02c_branches", globals())   # a variant's own values (pipeline_paths)
 WIDEN_FACTOR = CROTCH_RULE_PARAMS["WIDEN_FACTOR"]  # the trunk has forked where a slice is this x wider than below...
 WIDEN_DIP = 0.85        # ...and no slice up to the split falls below this share of that width
 WIDEN_BASE_M = (0.15, 0.50)  # ...whose width is measured over this height range (above the flare)...

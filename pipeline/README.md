@@ -18,8 +18,8 @@ Both use `python` from the active environment (`PY=...` to override) and `blende
 | `00_extract_trees.py` | `Dataset/<PLOT>.laz` → `<PLOT>/trees/<id>/00_tree.laz`, `00_dtm.npz`, `tree_ids.json` | Streams the plot in chunks; calls `pdal` for the ground filter; reads `configs/<PLOT>.json` |
 | `01_prepare.py` | tree `.laz` → `01_clean.ply`, `01_voxel40mm.ply`, `metadata.json` | Trunk base moved to (0, 0, 0); UTM offset kept in `metadata.json` |
 | `shape_checks.py` | (module) | U-turn check on any skeleton; used by the quality metric (C5) |
-| `02_skeleton.py` | `01_voxel40mm.ply` → `02_skeleton_raw.json` | Level-set skeleton with gap bridging (`--bridge route`, route links, default since Dec 8; `--bridge chain`, the default before; docs/quality_metric.md) |
-| `02b_clean_skeleton.py` | → `02_skeleton.json` | Branches, depths, radii, trunk profile: the structure every later step uses |
+| `02_skeleton.py` | `01_clean.ply` (2.5 cm working cloud, in memory) → `02_skeleton_raw.json` | Level-set skeleton with gap bridging (`--bridge route`, route links, default since Dec 8; `--bridge chain`, the default before; docs/quality_metric.md). Since Dec 16: 4 cm slices, Taubin smoothing, no cluster merging (docs/photo_analysis.md; the settings before are in the script's docstring) |
+| `02b_clean_skeleton.py` | → `02_skeleton.json` | Branches, depths, radii, trunk profile: the structure every later step uses. Since Dec 16 the axis is re-centred on the bark and the radius is the median bark distance (`--radius-from-bark 50`; 0 = the run before) |
 | `validate_trees.py` | → `validation.json` | Verdict per tree; `reviews/<PLOT>.json` overrides it |
 | `03_mesh_blender.py` | → `04_tree.glb`, `03_mesh_stats.json` | **Runs inside Blender.** Fused wood + twig tubes, colour, branch data per vertex |
 | `make_lods.py` | → `04_tree_lod0/1/2.glb` | **Runs inside Blender.** Lighter versions for scenery trees |

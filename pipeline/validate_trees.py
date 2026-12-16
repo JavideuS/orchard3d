@@ -55,21 +55,23 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
-from pipeline_paths import ROOT, all_plots, plot_of, plot_trees, tree_dir
+from pipeline_paths import ROOT, all_plots, apply_constants, plot_of, plot_trees, tree_dir
 
-K_NEIGHBOURS = 10        # as 02_skeleton.py
+K_NEIGHBOURS = 10        # as 02_skeleton.py until Dec 16 (the gap check stays on the 4 cm cloud)
 LINK_M = 0.12            # as 02_skeleton.py (3 x 40 mm voxel)
 FAR_GAP_FRAC = 0.15      # fragments farther than this x tree height from the main piece are "far"...
 FAR_GAP_MIN_M = 0.6      # ...but never closer than this (small trees: 15% of 2.6 m is only 0.39 m; MIR3_T33)
 FAR_REJECT = 0.22        # far_share: borderline <= 0.204 (MIR3_T31), bad >= 0.239
 FAR_BORDERLINE = 0.15    # passed <= 0.137
-WOOD_REJECT_M = 12.5     # wood_m: too small <= 11.9 (MIR3 T04, T01; MIR1_T05)
-WOOD_BORDERLINE_M = 16.0  # passed >= 20.5
+WOOD_REJECT_M = 16.7     # wood_m: too small <= 11.9 (MIR3 T04, T01; MIR1_T05) on the skeleton before Dec 16...
+WOOD_BORDERLINE_M = 21.4  # ...passed >= 20.5; both x 1.336 since Dec 16 (finer skeleton: 12.5 / 16.0 -> 16.7 / 21.4,
+                          # median new/old wood length on 121 trees)
 FLYING_BORDERLINE = 0.01  # share of mesh triangles in flying pieces above which a tree is borderline
 HANG_DROP_M = 0.5        # hanging wood: a part reaching more than this below the node it hangs from...
 HANG_MIN_SHARE = 0.03    # ...and holding at least this share of the skeleton's wood (twig droop is smaller)
 HANG_BELOW_SHARE = 0.5  # ...with at least this share of its wood below the attachment (it really hangs)
 HANG_SHORT_GAP_M = 0.3   # a hanging part whose lowest point is this close to other wood below: short gap
+apply_constants("validate_trees", globals())   # a variant's own values (pipeline_paths)
 
 
 def continuity(pts, far_gap):

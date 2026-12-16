@@ -6,7 +6,8 @@ Steps:
      plausible (no turn back, no radius inversion, no hanging).
      Remove "diamonds": branches running alongside another branch (close in
      3D but far along the tree), and short stubs leaving the trunk near the ground.
-  1. Prune short tip stubs (halo noise), a few passes.
+  1. Prune short tip stubs (halo noise), a few passes. Off by default since Dec 16 (--prune-tip-stubs): the
+     photos show most stubs are real twigs.
   2. Split into branches: at each fork the child with the longest subtree
      continues the parent branch; the others start new branches.
      Depth: 0 trunk, 1 main limb, 2 secondary, 3+ shoots.
@@ -14,16 +15,23 @@ Steps:
      (they span several limbs), Gaussian smoothing over arc length, best-fit
      never-thickening taper (isotonic regression), capped at the parent's fork radius.
      Thin wood (< GL_THICK_M), whose measured radius is the scan's floor, takes the pipe model:
-     radius ~ growth length ^ 0.5 (cross-section proportional to the wood carried), with the factor
+     radius ~ growth length ^ GL_EXPONENT (0.37 since Dec 16, 0.5 before), with the factor
      fitted on the tree's own thick wood; never thicker than measured.
   5. Trunk profile: the real trunk outline (24 directions per level, smoothed), up to the crotch.
      If the trunk line runs systematically outside it, the line is snapped onto its centre.
+  3b. Default since Dec 16 (--radius-from-bark 50; 0 turns it off, the run before; docs/photo_analysis.md
+     Dec 14-16): move each node across its branch until the bark points nearest to it lie one radius away
+     (moves averaged along the wood, then a non-shrinking smooth), and measure the radius again from those
+     points (P-th percentile of their distance to the axis), cleaned as in step 3. Twice. --recentre alone:
+     the move only.
   4. Resample: keep forks and tips, drop in-between nodes closer than
      clamp(3 x radius, min, max) to the last kept node. Each side branch gets a start node at the
      parent's surface with its own radius (else its first edge is a cone from the parent's radius).
 
 Usage:
-    python pipeline/02b_clean_skeleton.py work/<Tree_ID> [--plot]
+    python pipeline/02b_clean_skeleton.py work/<Tree_ID> [--plot] [--recentre] [--radius-from-bark 50]
+        [--prune-tip-stubs] [--no-pipe-model]
+  The run before Dec 16: --radius-from-bark 0 --prune-tip-stubs (and GL_EXPONENT 0.5).
 
 Reads 02_skeleton_raw.json, writes:
     02_skeleton.json   nodes {id, xyz, radius, parent, branch_id},
@@ -79,11 +87,21 @@ FORK_EXCLUDE_FACTOR = 1.5  # slices within this x radius of a fork are re-estima
 MIN_RADIUS_M = 0.003
 GL_THICK_M = 0.02        # wood at least this thick: the scan measures its radius (kept as measured)...
 GL_THIN_M = 0.01         # ...below this the measured radius is the scan's floor (~7 mm whatever the twig):
-GL_EXPONENT = 0.5        # thin wood takes the pipe model, radius = a x growth length ^ this (cross-section
+GL_EXPONENT = 0.37       # (0.5 until Dec 16: pipe ratio 0.86 vs 0.84, photo F1 0.775 vs 0.783) thin wood takes the pipe model, radius = a x growth length ^ this (cross-section
                          # proportional to the wood it carries), a fitted on the tree's own thick wood; blended between
 GL_TIP_M = 0.02          # a tip carries its own few cm of wood
 SPACING_RADIUS_FACTOR = 3.0
 MIN_SPACING_M = 0.04
+RADIUS_FROM_BARK_PCT = 50.0  # step 3b by default (Dec 16): median; 35th made 2-10 cm limbs too thin in the photos
+RC_MIN_RADIUS_M = 0.01   # re-centring: only wood at least this thick moves...
+RC_MIN_POINTS = 15       # ...with at least this many bark points assigned to the node...
+RC_REACH = 2.5           # ...taken within max(this x radius, radius + RC_REACH_PLUS_M) of the axis
+RC_REACH_PLUS_M = 0.04
+RC_MAX_MOVE_PLUS_M = 0.02  # a node moves at most its radius + this per round
+RB_MIN_POINTS = 8        # radius from the bark: nodes with fewer assigned points keep their radius
+
+from pipeline_paths import apply_constants  # noqa: E402
+CONSTANTS_CHANGED = apply_constants("02b_clean_skeleton", globals())   # a variant's own values (pipeline_paths)
 MAX_SPACING_M = 0.20
 
 
@@ -478,6 +496,77 @@ def branch_start_nodes(xyz, radius, parent):
     return np.vstack(new_xyz), np.concatenate(new_r), new_par
 
 
+def _bark_points(xyz, radius, parent, ref):
+    """Each scan point -> the node owning the nearest stretch of axis (the half of each edge next to that node),
+    if it lies within the node's reach. Returns, per node, the indices into ref and the distances to the axis."""
+    P, own = [], []
+    for c, p in enumerate(parent):
+        if p >= 0:
+            m = max(2, int(np.linalg.norm(xyz[c] - xyz[p]) / 0.01) + 1); f = np.linspace(0, 1, m)
+            P.append(xyz[p] + f[:, None] * (xyz[c] - xyz[p])); own.append(np.where(f < 0.5, p, c))
+    d, i = cKDTree(np.vstack(P)).query(ref); node = np.concatenate(own)[i]
+    ok = np.flatnonzero(d <= np.maximum(RC_REACH * radius[node], radius[node] + RC_REACH_PLUS_M))
+    o = ok[np.argsort(node[ok], kind="stable")]; b = np.searchsorted(node[o], np.arange(len(xyz) + 1))
+    return [(o[b[n]:b[n + 1]], d[o[b[n]:b[n + 1]]]) for n in range(len(xyz))]
+
+
+def recentre_once(xyz, radius, parent, ref):
+    """Move each node (radius >= RC_MIN_RADIUS_M, not a tip) in the plane across its branch so that its bark points
+    lie one radius away (robust fit with the radius held fixed: a half ring seen from one side still centres)."""
+    ch = children_of(parent); out = xyz.copy()
+    for n, (idx, _) in enumerate(_bark_points(xyz, radius, parent, ref)):
+        if parent[n] < 0 or radius[n] < RC_MIN_RADIUS_M or len(idx) < RC_MIN_POINTS or not ch[n]:
+            continue
+        u = xyz[max(ch[n], key=lambda k: radius[k])] - xyz[parent[n]]; L = np.linalg.norm(u)
+        if L < 1e-6:
+            continue
+        u /= L; v = ref[idx] - xyz[n]; v -= (v @ u)[:, None] * u; s = np.zeros(3)
+        for _ in range(25):
+            e = v - s; dist = np.maximum(np.linalg.norm(e, axis=1), 1e-6); res = dist - radius[n]
+            w = 1 / np.maximum(np.abs(res), 0.004)
+            step = ((w * res)[:, None] * e / dist[:, None]).sum(0) / w.sum(); s += step
+            if np.linalg.norm(step) < 1e-4:
+                break
+        lim = radius[n] + RC_MAX_MOVE_PLUS_M; m = np.linalg.norm(s)
+        out[n] = xyz[n] + s * min(1.0, lim / max(m, 1e-9))
+    return out
+
+
+def _taubin(xyz, parent, rounds, lam=0.5, mu=-0.53):
+    nb = children_of(parent)
+    nb = [list(k) + ([parent[i]] if parent[i] >= 0 else []) for i, k in enumerate(nb)]
+    movable = np.array([parent[c] >= 0 and len(nb[c]) == 2 for c in range(len(parent))])
+    pair = np.array([n if len(n) == 2 else [i, i] for i, n in enumerate(nb)])
+    xyz = xyz.copy()
+    for k in range(2 * rounds):
+        xyz[movable] += (lam if k % 2 == 0 else mu) * (xyz[pair].mean(1) - xyz)[movable]
+    return xyz
+
+
+def recentre(xyz, radius, parent, ref, rounds=2):
+    """recentre_once, with the moves averaged with the neighbours' (2 passes: offsets stay, wiggles go), then a
+    light non-shrinking smooth. Without the averaging, sharp bends double (docs/photo_analysis.md, version G)."""
+    nb = children_of(parent)
+    nb = [list(k) + ([parent[i]] if parent[i] >= 0 else []) for i, k in enumerate(nb)]
+    x = xyz.copy()
+    for _ in range(rounds):
+        s = recentre_once(x, radius, parent, ref) - x
+        for _ in range(2):
+            s = np.array([0.5 * s[i] + 0.5 * np.mean(s[nb[i]], 0) if nb[i] else s[i] for i in range(len(x))])
+            s[parent < 0] = 0
+        x = x + s
+    return _taubin(x, parent, 5)
+
+
+def radius_from_bark(xyz, radius, parent, ref, pct):
+    """Radius of each node = pct-th percentile of its bark points' distance to the axis (raw, before cleaning)."""
+    out = radius.copy()
+    for n, (idx, d) in enumerate(_bark_points(xyz, radius, parent, ref)):
+        if parent[n] >= 0 and len(idx) >= RB_MIN_POINTS:
+            out[n] = max(float(np.percentile(d, pct)), MIN_RADIUS_M)
+    return out
+
+
 def resample(xyz, radius, parent, branches):
     keep = np.zeros(len(parent), dtype=bool)
     ch = children_of(parent)
@@ -526,6 +615,16 @@ def main():
     ap.add_argument("work_dir", type=Path)
     ap.add_argument("--ref", default="01_clean.ply", help="full-resolution cloud (bridge check, plot)")
     ap.add_argument("--plot", action="store_true")
+    ap.add_argument("--recentre", action="store_true", help="step 3b: move nodes to the centre of their bark points")
+    ap.add_argument("--radius-from-bark", type=float, metavar="P", default=RADIUS_FROM_BARK_PCT,
+                    help="step 3b: radius = P-th percentile of the bark points' distance to the re-centred axis "
+                         "(implies --recentre; 0: off, the run before Dec 16)")
+    ap.add_argument("--prune-tip-stubs", dest="keep_tip_stubs", action="store_false",
+                    help="step 1 on (the default until Dec 16)")
+    ap.add_argument("--keep-tip-stubs", dest="keep_tip_stubs", action="store_true",
+                    help="skip step 1 (default: the photos show most stubs are real twigs)")
+    ap.set_defaults(keep_tip_stubs=True)
+    ap.add_argument("--no-pipe-model", action="store_true", help="thin wood keeps its measured radius")
     args = ap.parse_args()
 
     raw = json.loads((args.work_dir / "02_skeleton_raw.json").read_text())
@@ -546,12 +645,18 @@ def main():
     basal = remove_basal(xyz, parent, alive)
     xyz, radius, parent = compact(xyz, radius, parent, alive)
     alive = np.ones(len(parent), dtype=bool)
-    stub_nodes = prune_stubs(xyz, parent, alive)
+    stub_nodes = 0 if args.keep_tip_stubs else prune_stubs(xyz, parent, alive)
     xyz, radius, parent = compact(xyz, radius, parent, alive)
 
     _, branches = split_branches(xyz, parent)
     radius = clean_radii(xyz, radius, parent, branches)
-    pipe_r, pipe_factor = pipe_model_radii(xyz, radius, parent)
+    if args.recentre or args.radius_from_bark:
+        ref_pts = ref_kd.data
+        xyz = recentre(xyz, radius, parent, ref_pts)
+        for _ in range(2 if args.radius_from_bark else 0):
+            radius = clean_radii(xyz, radius_from_bark(xyz, radius, parent, ref_pts, args.radius_from_bark), parent, branches)
+            xyz = recentre(xyz, radius, parent, ref_pts, rounds=1)
+    pipe_r, pipe_factor = (radius, None) if args.no_pipe_model else pipe_model_radii(xyz, radius, parent)
 
     keep, parent = resample(xyz, radius, parent, branches)   # spacing from the measured radius, so node density
     xyz, radius, parent = compact(xyz, pipe_r, parent, keep)  # (and the skeleton's shape) does not follow the model
@@ -592,6 +697,8 @@ def main():
 
     out = {
         "source": "02_skeleton_raw.json",
+        "options": {**{k: getattr(args, k) for k in ("recentre", "radius_from_bark", "keep_tip_stubs", "no_pipe_model")},
+                    **({"constants": CONSTANTS_CHANGED} if CONSTANTS_CHANGED else {})},
         "params": {"min_stub_m": MIN_STUB_M, "radius_sigma_m": RADIUS_SIGMA_M, "fork_exclude_factor": FORK_EXCLUDE_FACTOR,
                    "pipe_model": {"thick_m": GL_THICK_M, "thin_m": GL_THIN_M, "exponent": GL_EXPONENT},
                    "spacing": [SPACING_RADIUS_FACTOR, MIN_SPACING_M, MAX_SPACING_M]},

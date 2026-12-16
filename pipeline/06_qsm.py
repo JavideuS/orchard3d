@@ -58,6 +58,11 @@ TRUNK_RADIUS_TOL = 0.8        # T: in the zone the trunk follows the most vertic
 ORDER_COLOURS = ["#5b3a1e", "#d1495b", "#2e86ab", "#3aa66b", "#edae49", "#7b5ea7", "#888888"]
 ORDER_NAMES = ["trunk", "order 1 (scaffolds + shoots on the trunk)", "order 2", "order 3", "order 4", "order 5", "order 6+"]
 
+import sys  # noqa: E402
+sys.path.insert(0, str(Path(__file__).parent))
+from pipeline_paths import apply_constants  # noqa: E402
+apply_constants("06_qsm", globals())   # a variant's own values (pipeline_paths)
+
 
 def _children(par):
     kids = [[] for _ in par]

@@ -96,6 +96,7 @@ def package_tree(tree_id, out_root, id_prefix=""):
 
     dst = out_root / package_id
     dst.mkdir(parents=True, exist_ok=True)
+    (dst / "tree.glb").unlink(missing_ok=True)   # a hard link to 04_tree.glb (old copies) would be the same file
     shutil.copy(work / "04_tree.glb", dst / "tree.glb")
 
     children = {b_id: [] for b_id in range(len(branches))}

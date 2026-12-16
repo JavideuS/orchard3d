@@ -14,26 +14,52 @@
             (with DEBUG=1 also the preview PNGs and 03_tree.blend)
     work/given/trees/Tree_NNN/         the hand-cut trees (source: Dataset/trees_unzipped/trees/)
 
+Variants (another set of stage options, side by side with the main run): ORCHARD_WORK=work/variants/<name>
+points every script at that folder instead of work/ (tools/variant.py makes it: the trees' clouds are linked
+from work/, options.json holds the extra arguments of each stage, stage_args()). Photos, PyTLidar, hybrid and
+reviews stay shared.
+
 Tree ids: <PLOT>_T<N> for Stage 0 trees (MIR2_T013), anything else (Tree_001) is "given".
 
 As a command (for shell scripts):
     pipeline_paths.py dir <Tree_ID>      the tree's folder
     pipeline_paths.py source <Tree_ID>   its input cloud (Phase 1)
     pipeline_paths.py trees <PLOT>       the plot's current tree ids, one per line
+    pipeline_paths.py args <stage>       extra arguments of a stage in this variant (02_skeleton, 02b_clean_skeleton)
 """
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-WORK = ROOT / "work"
+MAIN_WORK = ROOT / "work"
+WORK = Path(os.environ["ORCHARD_WORK"]).resolve() if os.environ.get("ORCHARD_WORK") else MAIN_WORK
 GIVEN = "given"
 # The trees shown in the report and presentations (Dec 7): the four MIR3 trees Joao flew photo orbits
 # around (DJI_202602251123_005, docs/photo_analysis.md), so every model can be checked against the real
 # tree. All four have verdict usable. Order: T51 first (most visible fine wood, reference orbit).
 SHOWCASE_TREES = ["MIR3_T51", "MIR3_T16", "MIR3_T56", "MIR3_T11"]
 GIVEN_SOURCES = ROOT.parent / "Dataset" / "trees_unzipped" / "trees"
+
+
+def stage_args(stage):
+    """Extra command-line arguments of a stage in the current variant (none in the main run)."""
+    f = WORK / "options.json"
+    return json.loads(f.read_text()).get(stage, []) if WORK != MAIN_WORK and f.exists() else []
+
+
+def apply_constants(module, g):
+    """A variant's own values for a module's constants (options.json "constants": {"<module>": {NAME: value}};
+    a dict constant is updated, not replaced). Call it right after the constants, with globals()."""
+    f = WORK / "options.json"
+    over = json.loads(f.read_text()).get("constants", {}).get(module, {}) if WORK != MAIN_WORK and f.exists() else {}
+    for k, v in over.items():
+        if k not in g:
+            raise KeyError(f"options.json: {module} has no constant {k}")
+        g[k] = {**g[k], **v} if isinstance(g[k], dict) else v
+    return over
 
 
 def plot_of(tree_id):
@@ -74,6 +100,8 @@ if __name__ == "__main__":
         print(tree_dir(arg))
     elif cmd == "source":
         print(source_laz(arg))
+    elif cmd == "args":
+        print(" ".join(stage_args(arg)))
     elif cmd == "trees":
         print("\n".join(plot_trees(arg)))
     else:
