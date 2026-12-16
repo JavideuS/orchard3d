@@ -4,7 +4,8 @@ Usage:
     python tools/regression_check.py snapshot   [--dir backups/regression/<name>] [trees...]
     python tools/regression_check.py compare    [--dir backups/regression/<name>] [trees...]
 
-The pipeline is deterministic, so "unchanged" means byte-identical, with one exception:
+Files a tree does not have (e.g. no mesh yet) are skipped; one that appears or disappears counts
+as a change. The pipeline is deterministic, so "unchanged" means byte-identical, with one exception:
 for .glb files the exporter's version label (asset.generator) is ignored, since Blender
 updates change it without changing any geometry, colour or branch data.
 """
@@ -16,11 +17,11 @@ from datetime import date
 from pathlib import Path
 
 import sys
-from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pipeline"))  # shared pipeline_paths module
 from pipeline_paths import ROOT, tree_dir
 FILES = ["metadata.json", "01_clean.ply", "01_voxel40mm.ply", "02_skeleton_raw.json",
-         "02_skeleton.json", "03_mesh_stats.json", "04_tree.glb"]
+         "02_skeleton.json", "validation.json", "06_qsm_graph.json", "06_qsm_tree.json",
+         "06_qsm_cylinders.csv", "03_mesh_stats.json", "03_mesh_check.json", "04_tree.glb"]
 DEFAULT_TREES = ["Tree_001", "Tree_002", "Tree_003", "Tree_004", "Tree_006", "Tree_007"]
 
 
@@ -50,9 +51,11 @@ def main():
         if args.action == "snapshot":
             snap.mkdir(parents=True, exist_ok=True)
             for f in FILES:
-                shutil.copy(src / f, snap / f)
+                if (src / f).exists():
+                    shutil.copy(src / f, snap / f)
             continue
-        diffs = [f for f in FILES if not same(snap / f, src / f)]
+        diffs = [f for f in FILES if (snap / f).exists() != (src / f).exists()
+                 or ((snap / f).exists() and not same(snap / f, src / f))]
         print(f"{tree}: {'unchanged' if not diffs else 'CHANGED: ' + ', '.join(diffs)}")
     if args.action == "snapshot":
         print(f"snapshot of {len(args.trees)} trees -> {args.dir}")
