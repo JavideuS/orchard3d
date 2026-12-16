@@ -80,18 +80,15 @@ def clean_below_crotch(cloud, crotch_z, base_xy=(0.0, 0.0)):
     """Points to keep (bool mask) when cleaning the trunk zone: below the crotch (minus TC_MARGIN_M) the
     tree is ONE trunk, so a piece of points there that touches neither the trunk nor anything going up
     into the crown is noise (MIR2_T086: blobs floating 10-30 cm beside the trunk). Kept: the 3D pieces
-    holding trunk points (slices tracked up from the base, as 02c_branches.cloud_crotch does) and
+    holding trunk points (slices tracked up from the base, as crotch_rule.cloud_crotch does) and
     pieces that rise above the zone (low limbs, shoots, drooping crown). crotch_z: the pipeline's
     crotch (06_qsm crotch rule; the cloud's own widening onset fires far too low on sparse MIR2).
     Returns (keep, info)."""
-    import importlib.util
-    from pathlib import Path
     from scipy import ndimage
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
     from scipy.spatial import cKDTree
-    spec = importlib.util.spec_from_file_location("branches", Path(__file__).parent / "02c_branches.py")
-    br = importlib.util.module_from_spec(spec); spec.loader.exec_module(br)
+    import crotch_rule as br
     keep = np.ones(len(cloud), bool)
     z0 = float(cloud[:, 2].min())
     res, _, _ = br.cloud_crotch(cloud, np.asarray(base_xy, float))

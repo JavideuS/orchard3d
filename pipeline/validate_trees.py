@@ -15,7 +15,7 @@ Measures on the working cloud (01_voxel40mm.ply), the same pieces 02_skeleton.py
   main_share     share of points in the main piece (informative only: MIR1_T10 is good at 47%)
 
 Calibrated on the user's checks of 29 trees (6 given and 12 MIR1 trees on 28 Oct 2026, 11
-MIR3 trees on 29 Oct; labels in plan.md):
+MIR3 trees on 29 Oct):
   passed           far_share <= 0.137 (MIR3 T03 0.124, T34 0.137); wood_m >= 20.5 (MIR3_T09)
   borderline       far_share 0.162-0.204 (MIR3 T37, T19 "in doubt", T31 "tree, but scan errors
                    reconnect branches"); wood_m 13.6 (MIR3_T33, "small but a proper tree")

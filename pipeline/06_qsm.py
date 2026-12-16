@@ -17,7 +17,7 @@ Order rule (deterministic, written for open-vase orchard trees, not TreeQSM's):
     fork the child carrying the most wood (largest total branch length beyond the fork, all
     twigs counted; not the longest single path, not direction) keeps the order, the others
     get order + 1. 02b's branches and depth are not used.
-    Hard limit (CLOUD_SPLIT_LIMIT, off for now): if the cloud separates into 2+ limbs (02c_branches.cloud_crotch) below that fork,
+    Hard limit (CLOUD_SPLIT_LIMIT, off for now): if the cloud separates into 2+ limbs (crotch_rule.cloud_crotch) below that fork,
     the crotch is the separation height (the skeleton merged the limbs; the trunk cannot be
     above where the wood is already split).
     Scaffolds (SCAFFOLD_RULE "primary", default): the primary limbs, i.e. the side children of the
@@ -43,7 +43,7 @@ import numpy as np
 
 CROTCH_ZONE_DIAMETERS = 1.0   # R: zone above the trunk outline, in trunk diameters at its top
 MIN_SCAFFOLD_SHARE = 0.10     # T: set on the 6 hand-cut trees (scaffolds carry 12-45%, shoots < 3%)
-CROTCH_SOURCE = "rule"        # "rule" (default since Nov 18): 02c_branches.crotch_rule = cloud widening onset, or the
+CROTCH_SOURCE = "rule"        # "rule" (default since Nov 18): crotch_rule.crotch_rule = cloud widening onset, or the
                               # fork minus its bias when the widening is a false split (tuned on 43 hand labels:
                               # MAE 0.09 m vs 0.22 m for the fork); "fork": first major fork; "outline": 02b outline top
 CLOUD_SPLIT_LIMIT = False     # off: the cloud separation fires far too low on sparse MIR2 (Nov 18: 175/286 crotches
@@ -500,21 +500,19 @@ TRUST = {
 
 
 def _branches():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("branches", Path(__file__).parent / "02c_branches.py")
-    br = importlib.util.module_from_spec(spec); spec.loader.exec_module(br)
-    return br
+    import crotch_rule
+    return crotch_rule
 
 
 def cloud_split(cloud, sk):
-    """Height where the cloud separates into 2+ limbs (02c_branches.cloud_crotch), or None."""
+    """Height where the cloud separates into 2+ limbs (crotch_rule.cloud_crotch), or None."""
     root = next(n for n in sk["nodes"] if n["parent"] < 0)
     res, _, _ = _branches().cloud_crotch(cloud, np.asarray(root["xyz"][:2], float))
     return None if res is None else round(float(res["split_m"]), 3)
 
 
 def crotch_by_rule(cloud, sk):
-    """(crotch height, diagnostics) from 02c_branches.crotch_rule on this skeleton and cloud."""
+    """(crotch height, diagnostics) from crotch_rule.crotch_rule on this skeleton and cloud."""
     br = _branches()
     root = next(n for n in sk["nodes"] if n["parent"] < 0)
     res, _, _ = br.cloud_crotch(cloud, np.asarray(root["xyz"][:2], float))

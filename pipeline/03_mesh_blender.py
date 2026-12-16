@@ -35,7 +35,7 @@ Steps:
      ~6.3 m2 of bark), so every tree gets about that tree's triangles per metre of branch; length
      counts thin twigs (each needs a minimum of segments), area thick limbs (more around).
      Side-by-side checks against the fixed 60k (MIR2 young trees ~15k, usable 30-60k) looked the
-     same, thin twigs included (tools/compare_scene.py).
+     same, thin twigs included (Unity side-by-side scenes, Nov 3).
   5. Export 04_tree.glb. With --debug, also save 03_tree.blend and render the previews
      03_preview_{colour,branches}.png (debug output: ~5 MB per tree).
 """

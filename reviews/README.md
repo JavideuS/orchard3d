@@ -13,8 +13,8 @@ Verdicts: `usable`, `borderline`, `young`, `reject`. `run_plot.sh` packages only
 
 ## Crotch and scaffold labels (`crotch_labels.json`)
 
-Hand labels from `tools/label_crotch.py` (a local web page: four side views plus a 3D view). They
-calibrate and score the pipeline's crotch and scaffold rules (`tools/eval_labels.py`); they are
+Hand labels from `evaluation/label_crotch.py` (a local web page: four side views plus a 3D view). They
+calibrate and score the pipeline's crotch and scaffold rules (`evaluation/eval_labels.py`); they are
 not verdicts and do not change validation.
 
 **Definitions** (version 2.1, 2026-11-24: measured, shown on screen while labelling. Version 1

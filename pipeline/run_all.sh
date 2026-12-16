@@ -4,7 +4,7 @@
 # For a whole plot use pipeline/run_plot.sh <PLOT> (Stage 0, these phases, packaging, exports, checks).
 # DEBUG=1: also write the debug output (skeleton PNGs, 03_tree.blend, preview renders; ~5 MB per tree)
 # PY: Python to use (default: python from the active environment)
-# ORCHARD_WORK=work/variants/<name>: a variant (tools/variant.py); its clouds are linked from work/, so Phase 1 is
+# ORCHARD_WORK=work/variants/<name>: a variant (evaluation/variant.py); its clouds are linked from work/, so Phase 1 is
 #   skipped, and stages 2 / 2b get the variant's options (pipeline_paths.py args)
 # SKIP_PREPARE=1: keep the existing Phase 1 clouds (rebuild from stage 2 on)
 set -euo pipefail

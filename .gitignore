@@ -7,18 +7,11 @@ backups/
 # Large or local inputs
 assets/
 third_party/
-handoff/
 *.blend
 *.blend1
 *.laz
 *.las
 *.glb
-
-# Personal notes, not part of the repo
-plan.md
-# Finished one-off experiments: kept locally, findings in tools/README.md
-experiments/
-code_reviews/
 
 # Python / editors
 __pycache__/
@@ -26,6 +19,3 @@ __pycache__/
 .venv/
 .vscode/
 .idea/
-
-# Personal Unity / Quest notes
-docs/unity_testing.md

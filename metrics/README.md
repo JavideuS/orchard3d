@@ -8,7 +8,7 @@ collects them across trees and analyses them.
 for d in work/*/trees/*/; do python pipeline/06_qsm.py "$d"; done
 python metrics/collect.py      # -> work/<PLOT>/qsm_<PLOT>.csv, work/metrics/qsm_all.csv
 python metrics/analyze.py      # -> work/metrics/summary.md, tables and figures
-blender -b --factory-startup --python tools/render_order.py -- work/given/trees/Tree_002   # 3D figure
+blender -b --factory-startup --python figures/render_order.py -- work/given/trees/Tree_002   # 3D figure
 ```
 
 ## Per tree (`work/.../trees/<id>/`)

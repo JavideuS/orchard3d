@@ -15,7 +15,7 @@
     work/given/trees/Tree_NNN/         the hand-cut trees (source: Dataset/trees_unzipped/trees/)
 
 Variants (another set of stage options, side by side with the main run): ORCHARD_WORK=work/variants/<name>
-points every script at that folder instead of work/ (tools/variant.py makes it: the trees' clouds are linked
+points every script at that folder instead of work/ (evaluation/variant.py makes it: the trees' clouds are linked
 from work/, options.json holds the extra arguments of each stage, stage_args()). Photos, PyTLidar, hybrid and
 reviews stay shared.
 
@@ -38,7 +38,7 @@ MAIN_WORK = ROOT / "work"
 WORK = Path(os.environ["ORCHARD_WORK"]).resolve() if os.environ.get("ORCHARD_WORK") else MAIN_WORK
 GIVEN = "given"
 # The trees shown in the report and presentations (Dec 7): the four MIR3 trees Joao flew photo orbits
-# around (DJI_202602251123_005, docs/photo_analysis.md), so every model can be checked against the real
+# around (DJI_202602251123_005, docs/notes/photo_analysis.md), so every model can be checked against the real
 # tree. All four have verdict usable. Order: T51 first (most visible fine wood, reference orbit).
 SHOWCASE_TREES = ["MIR3_T51", "MIR3_T16", "MIR3_T56", "MIR3_T11"]
 GIVEN_SOURCES = ROOT.parent / "Dataset" / "trees_unzipped" / "trees"
@@ -54,7 +54,11 @@ def apply_constants(module, g):
     """A variant's own values for a module's constants (options.json "constants": {"<module>": {NAME: value}};
     a dict constant is updated, not replaced). Call it right after the constants, with globals()."""
     f = WORK / "options.json"
-    over = json.loads(f.read_text()).get("constants", {}).get(module, {}) if WORK != MAIN_WORK and f.exists() else {}
+    every = json.loads(f.read_text()).get("constants", {}) if WORK != MAIN_WORK and f.exists() else {}
+    unknown = sorted(m for m in every if not (ROOT / "pipeline" / f"{m}.py").exists())
+    if unknown:   # a module renamed or removed: its values would be ignored without a word
+        raise KeyError(f"{f}: constants for {', '.join(unknown)}, which is not a module in pipeline/")
+    over = every.get(module, {})
     for k, v in over.items():
         if k not in g:
             raise KeyError(f"options.json: {module} has no constant {k}")

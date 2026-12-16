@@ -8,7 +8,7 @@ quality metric's model graphs (TreeQSM / PyTLidar cylinders included).
            MIR2_T193 with route links) and 0.5 m (a curl, the "pretzel" limbs of MIR2_T120 and T158 with the
            default links).
 
-Calibration (Dec 7, 2026; docs/quality_metric.md "Shape checks"): on the 40 dense usable trees (default
+Calibration (Dec 7, 2026; docs/notes/quality_metric.md "Shape checks"): on the 40 dense usable trees (default
 skeletons) at least one U-turn in 8% (0.2 m) / 10% (0.5 m) of the trees; on the user's visual check of the
 route-links trial the U-turns sided with the user's verdict in 3 of the 4 trees where they differed. Also
 tried and dropped, as they did not match the verdicts or fire on most good trees: 3-way splits (>= 3

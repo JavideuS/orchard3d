@@ -10,7 +10,7 @@ Method (Verroust & Lazarus 2000, as used by TreeQSM):
      "--bridge route" (route_links): a limb piece joins where its whole route from the base is
      shortest (wood + ROUTE_PENALTY x gap), not at its nearest point; crumbs keep the chain links.
      Controlled cuts: right limb 61% vs 45%; where the two disagree, route links are right 87%
-     (docs/quality_metric.md, "Route links", "How good is the visual check?").
+     (docs/notes/quality_metric.md, "Route links", "How good is the visual check?").
   2. Trunk base = the largest connected patch of the lowest slice (drops
      ground debris). Geodesic distance from all of its points. Gravity links (gravity_links):
      a part whose shortest path comes DOWN from the crown (a limb reached from above through a
@@ -22,7 +22,7 @@ Method (Verroust & Lazarus 2000, as used by TreeQSM):
   4. Parent of a cluster = the cluster its shortest path to the base comes from.
   5. Smoothing of node positions along the tree (default since Dec 16: 1 Taubin iteration, forks free to move,
      tips and root fixed). Laplacian smoothing (3 passes, the default until then) cuts corners at bends and forks
-     (limb axes 2-4 cm off the bark's centre, docs/photo_analysis.md, Dec 14); Taubin does not shrink.
+     (limb axes 2-4 cm off the bark's centre, docs/notes/photo_analysis.md, Dec 14); Taubin does not shrink.
   6. Radius from the full-resolution points in the plane across the branch: a robust
      circle fit where the bark shell is resolved (recovers half rings seen from above,
      and re-centres the node), else the median distance to the axis.
@@ -50,17 +50,17 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components, dijkstra
 from scipy.spatial import cKDTree
 
-# Defaults since Dec 16 (docs/photo_analysis.md, "Median radius, full run"): finer working cloud and slices, Taubin
+# Defaults since Dec 16 (docs/notes/photo_analysis.md, "Median radius, full run"): finer working cloud and slices, Taubin
 # smoothing with forks free, no cluster merging; limb axes 3-4 cm closer to the bark's centre, photo F1 0.73 -> 0.81.
 # Until Dec 15: --voxel-m 0.04 (the 01_voxel40mm.ply file) --bin-m 0.06 --k 10 --merge --smooth laplacian
-# --smooth-iters 3 (work/_archive/main_2026-12-15/README.md).
+# --smooth-iters 3.
 VOXEL_M = 0.025         # working cloud spacing (made in memory from 01_clean.ply; 0.04 = the 01_voxel40mm.ply file)
 BIN_M = 0.04            # slice width
 K_DEFAULT = 16          # kNN graph neighbours
 MAX_EDGE_M = 0.12       # kNN edges longer than this are dropped
 SMOOTH_DEFAULT = "taubin-forks"
 SMOOTH_ITERS_DEFAULT = 1
-# Before Dec 16 (still used by tools/classical_limit.py): k, edge and slice width relative to the voxel size
+# Before Dec 16 (still used by evaluation/classical_limit.py): k, edge and slice width relative to the voxel size
 K_NEIGHBOURS = 10
 MAX_EDGE_FACTOR = 3.0   # kNN edges longer than this x voxel size are dropped
 BIN_FACTOR = 1.5        # slice width = this x voxel size
@@ -76,7 +76,7 @@ BRIDGE_ANGLE_WEIGHT = 1.0  # link cost = gap x (1 + this x (1 - |cos|) to the br
 BRIDGE_DIR_RADIUS_M = 0.15 # branch direction at a link end: PCA of the piece's points within this
 BRIDGE_ELONGATION = 3.0    # ...used only if clearly elongated (l1 > this x l2)
 BRIDGE_SEARCH_M = 1.5      # candidate links between pieces up to this gap
-DEFAULT_SMOOTH_ITERS = 3    # Laplacian passes before Dec 16 (tools/classical_limit.py); the CLI default: SMOOTH_ITERS_DEFAULT
+DEFAULT_SMOOTH_ITERS = 3    # Laplacian passes before Dec 16 (evaluation/classical_limit.py); the CLI default: SMOOTH_ITERS_DEFAULT
 GRAV_GAP_M = 0.5          # gravity links (see gravity_links): longest gap bridged below a hanging part...
 GRAV_PENALTY = 2.0        # ...each costs this x its length in the shortest-path search
 GRAV_MIN_DESCENT_M = 0.3  # a point "hangs" when its path from the base comes down this far after its highest point
@@ -97,7 +97,7 @@ def load_points(path):
 
 
 def bin_m_of(args):
-    """Slice width: --bin-m, or (0 / not given, as tools/classical_limit.py) BIN_FACTOR x the voxel size."""
+    """Slice width: --bin-m, or (0 / not given, as evaluation/classical_limit.py) BIN_FACTOR x the voxel size."""
     return getattr(args, "bin_m", None) or BIN_FACTOR * args.voxel_m
 
 
@@ -184,7 +184,7 @@ def route_links(pts, rows, cols, d):
     Why: where the scan misses a stretch of limb, the part above is often nearer to another limb than to its
     own stump; the stump is reached straight up the tree, the other limb only after a detour through the
     crown. Controlled cuts on 46 dense trees: right route 61% vs 45% (chain + gravity links), Dec 7
-    (tools/classical_limit.py, docs/quality_metric.md "Route links")."""
+    (evaluation/classical_limit.py, docs/notes/quality_metric.md "Route links")."""
     n = len(pts)
     g = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
     n_comp, labels = connected_components(g, directed=False)

@@ -19,7 +19,7 @@ Steps:
      fitted on the tree's own thick wood; never thicker than measured.
   5. Trunk profile: the real trunk outline (24 directions per level, smoothed), up to the crotch.
      If the trunk line runs systematically outside it, the line is snapped onto its centre.
-  3b. Default since Dec 16 (--radius-from-bark 50; 0 turns it off, the run before; docs/photo_analysis.md
+  3b. Default since Dec 16 (--radius-from-bark 50; 0 turns it off, the run before; docs/notes/photo_analysis.md
      Dec 14-16): move each node across its branch until the bark points nearest to it lie one radius away
      (moves averaged along the wood, then a non-shrinking smooth), and measure the radius again from those
      points (P-th percentile of their distance to the axis), cleaned as in step 3. Twice. --recentre alone:
@@ -545,7 +545,7 @@ def _taubin(xyz, parent, rounds, lam=0.5, mu=-0.53):
 
 def recentre(xyz, radius, parent, ref, rounds=2):
     """recentre_once, with the moves averaged with the neighbours' (2 passes: offsets stay, wiggles go), then a
-    light non-shrinking smooth. Without the averaging, sharp bends double (docs/photo_analysis.md, version G)."""
+    light non-shrinking smooth. Without the averaging, sharp bends double (docs/notes/photo_analysis.md, version G)."""
     nb = children_of(parent)
     nb = [list(k) + ([parent[i]] if parent[i] >= 0 else []) for i, k in enumerate(nb)]
     x = xyz.copy()
