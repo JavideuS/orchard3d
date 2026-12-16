@@ -35,10 +35,10 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "pipeline"))
-from pipeline_paths import tree_dir  # noqa: E402
+from pipeline_paths import WORK, tree_dir  # noqa: E402
 
 LABELS = ROOT / "reviews" / "crotch_labels.json"
-CACHE = ROOT / "work" / "labels_eval" / "cache.pkl"
+CACHE = WORK / "labels_eval" / "cache.pkl"   # a variant (ORCHARD_WORK) keeps its own
 
 
 def load(name, file):
@@ -252,8 +252,8 @@ def main():
         print(f"\nscaffolds on the hybrid vs ours ({len(dh)} labelled trees with a hybrid):")
         print(s3.to_string())
         if len(dh):
-            dh.to_csv(ROOT / "work" / "labels_eval" / "scaffold_hybrid.csv", index=False)
-    out = ROOT / "work" / "labels_eval"
+            dh.to_csv(WORK / "labels_eval" / "scaffold_hybrid.csv", index=False)
+    out = WORK / "labels_eval"
     d.to_csv(out / "crotch_estimates.csv", index=False); dd.to_csv(out / "scaffold_counts.csv", index=False)
     print(f"\ntables: {out}/crotch_estimates.csv, scaffold_counts.csv")
 

@@ -52,7 +52,7 @@ from scipy.spatial import cKDTree
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "pipeline"))
 sys.path.insert(0, str(ROOT / "tools"))
-from pipeline_paths import all_plots, plot_trees, tree_dir  # noqa: E402
+from pipeline_paths import MAIN_WORK, WORK, all_plots, plot_trees, stage_args, tree_dir  # noqa: E402
 import quality_metric as qm  # noqa: E402
 import classical_limit as cl  # noqa: E402
 
@@ -61,7 +61,8 @@ cs = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(cs)
 sys.path.insert(0, str(ROOT / "metrics"))
 from analyze import fit_power  # noqa: E402
 
-OUT = ROOT / "work" / "metrics" / "scorecard"
+OUT = WORK / "metrics" / "scorecard"   # a variant (ORCHARD_WORK) keeps its own
+MAIN_OUT = MAIN_WORK / "metrics" / "scorecard"
 PYT_PY = os.environ.get("PYTLIDAR_PY", sys.executable)   # a Python with PyTLidar
 METHODS = ["ours", "pytlidar", "hybrid"]
 CUT_SITES = 3                 # cut sites per tree (classical_limit picks them, seeded per tree)
@@ -124,6 +125,19 @@ def write_cloud(path, pts):
     o3d.io.write_point_cloud(str(path), pc)
 
 
+def cut_key():
+    """What a cut's own skeleton depends on: stage 2 / 2b code and the run's options. A cached cut skeleton built with
+    another key is rebuilt (Dec 16: the main run reused 327 cut skeletons of the previous defaults)."""
+    import hashlib
+    h = hashlib.sha256()
+    for f in ("02_skeleton.py", "02b_clean_skeleton.py", "pipeline_paths.py"):
+        h.update((ROOT / "pipeline" / f).read_bytes())
+    opts = WORK / "options.json"
+    h.update(json.dumps([stage_args("02_skeleton"), stage_args("02b_clean_skeleton"),
+                         json.loads(opts.read_text()).get("constants", {}) if WORK != MAIN_WORK and opts.exists() else {}]).encode())
+    return h.hexdigest()[:16]
+
+
 def cuts_tree(job):
     i, t = job
     w = tree_dir(t); rng = np.random.default_rng(i)
@@ -149,11 +163,19 @@ def cuts_tree(job):
         d = OUT / "cuts" / case; d.mkdir(parents=True, exist_ok=True)
         row = {"tree": t, "site": k["site"], "L": k["L"], "part_points": int(part.sum()), "scored_points": int(scored.sum())}
         try:
-            if not (d / "02_skeleton.json").exists():
+            key = cut_key()
+            if not (d / "02_skeleton.json").exists() or not (d / "cut_key.txt").exists() \
+                    or (d / "cut_key.txt").read_text() != key:
                 write_cloud(d / "01_voxel40mm.ply", Q); write_cloud(d / "01_clean.ply", cut_clean)
                 py = sys.executable
-                subprocess.run([py, str(ROOT / "pipeline" / "02_skeleton.py"), str(d)], check=True, capture_output=True)
-                subprocess.run([py, str(ROOT / "pipeline" / "02b_clean_skeleton.py"), str(d)], check=True, capture_output=True)
+                subprocess.run([py, str(ROOT / "pipeline" / "02_skeleton.py"), str(d), *stage_args("02_skeleton")],
+                               check=True, capture_output=True)
+                subprocess.run([py, str(ROOT / "pipeline" / "02b_clean_skeleton.py"), str(d), *stage_args("02b_clean_skeleton")],
+                               check=True, capture_output=True)
+                (d / "cut_key.txt").write_text(key)
+            main_pyt = MAIN_OUT / "cuts" / case / "pyt"          # a variant reuses the main run's PyTLidar (same cut)
+            if OUT != MAIN_OUT and not (d / "pyt").exists() and (main_pyt / "treeqsm_cylinders.csv").exists():
+                (d / "pyt").symlink_to(main_pyt)
             if not (d / "pyt" / "treeqsm_cylinders.csv").exists():
                 np.savetxt(d / "points.txt", cut_clean, fmt="%.4f")
                 subprocess.run([str(PYT_PY), str(ROOT / "tools" / "treeqsm" / "run_pytlidar.py"), "--points", str(d / "points.txt"),

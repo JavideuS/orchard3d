@@ -55,7 +55,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools")); sys.path.insert(0, str(ROOT / "pipeline"))
 from photo_trees import load_trees, read_meta  # noqa: E402
 from photo_pose import excess_green, refined_camera, tree_mask  # noqa: E402
-from pipeline_paths import SHOWCASE_TREES, tree_dir  # noqa: E402
+from pipeline_paths import SHOWCASE_TREES, WORK, tree_dir  # noqa: E402
 
 S = 0.5               # working scale of masks and silhouettes (1 px = 3.2 mm at 6 m)
 TOL = 3               # px at S: pose residual + mask edge
@@ -668,7 +668,7 @@ def main():
                 if r["tree"] in a.trees and not (mask_dir / (r["photo"][:-4] + ".png")).exists()]
         if todo:
             sys.exit(f"{len(todo)} photos have no mask in {mask_dir}: run tools/photo_segment.py, then tools/photo_sam.py")
-    out = pdir / res
+    out = WORK / "photos" / a.plot / res      # a variant (ORCHARD_WORK) writes into its own folder
     out.mkdir(parents=True, exist_ok=True)
     with ProcessPoolExecutor(min(a.jobs, len(a.trees))) as ex:
         results = list(ex.map(run_tree, a.trees, [a.plot] * len(a.trees), [a.photo_dir] * len(a.trees),
