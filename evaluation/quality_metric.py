@@ -443,6 +443,8 @@ def run_tree(t, methods, fig_dir=None):
 
 COLOURS = {0: "#257de0", 1: "#f47230", 2: "#ee7fac", 3: "#c8c8c8"}   # well, bad, loose, dropped
 LABELS = {0: "joined well", 1: "joined badly", 2: "loose", 3: "dropped"}
+FIG_NAMES = {"raw": "raw cloud (largest piece)", "treeqsm": "TreeQSM", "pytlidar": "PyTLidar",
+             "pytlidar_smooth": "PyTLidar, smoothed"}   # panel titles; others keep the method name
 
 
 def figure(t, cloud, fates, res, fig_dir):
@@ -458,7 +460,7 @@ def figure(t, cloud, fates, res, fig_dir):
             s = sel[f[sel] == k]
             ax.scatter(u[s], z[s], s=0.8, c=COLOURS[k], lw=0, rasterized=True)
         r = res["methods"][m]
-        ax.set_title(f"{m}\nPCC {r['PCC']:.0%}, invented {r['invented_share']:.0%}", fontsize=9, loc="left")
+        ax.set_title(f"{FIG_NAMES.get(m, m)}\nPCC {r['PCC']:.0%}, invented {r['invented_share']:.0%}", fontsize=9, loc="left")
         ax.set_aspect("equal"); ax.axis("off")
     fig.legend([Line2D([], [], color=COLOURS[k], marker="o", ls="", ms=5) for k in range(4)],
                [LABELS[k] for k in range(4)], loc="lower center", ncol=4, frameon=False, fontsize=9)
