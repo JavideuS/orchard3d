@@ -4,19 +4,21 @@
 
 For each tree, writes work/ground_truth/<tree>/:
   sheet.pdf          2 pages for the field team: (1) the scan from 4 sides + top, grey, with each
-                     measurement drawn where it is taken (tape ring, caliper ring, angle, height and
-                     width arrows), coloured by priority and numbered; (2) location (plot map,
+                     measurement drawn where it is taken (tape ring, caliper ring, angle, crotch-height
+                     arrows), coloured by part of the tree and numbered; (2) location (plot map,
                      UTM + lat/lon, bearing to neighbours) and the measurement table with empty boxes.
   views.png, map.png the same panels as images (for slides / the review page).
   model_values.json  what our pipeline says for each numbered measurement. NOT given to the field
                      team (blind measurement), only used to compare afterwards.
 
-Priorities (colour + number, numbers also printed so the sheet works in black and white):
-  P1 red    trunk: (1) girth at 0.30 m above ground, (2) crotch height (where the first scaffold leaves)
-  P2 blue   one scaffold, the largest: (3) diameter 10 cm above its junction, (4) angle from vertical
-            over its first 30 cm, (5) compass bearing it leaves towards
-  P3 amber  extras: (6) second scaffold diameter 10 cm above its junction, (7) number of scaffolds,
-            (8) total height, (9) crown width max and perpendicular
+Colour = part of the tree, number = row of the table (also printed, so the sheet works in black and white):
+  red    trunk (must): (1) girth at 0.30 m above ground (tape ring), (2) crotch height (arrow from the soil)
+  blue   scaffold A, the largest (should): (3) diameter 10 cm above its junction, (4) angle from vertical
+         over its first 30 cm, (5) compass bearing it leaves towards
+  amber  scaffold B (should): (6) diameter 10 cm above its junction
+  grey   (7) number of scaffolds (should, no drawing); optional, an estimate is fine and not drawn:
+         (8) total height, (9) crown width max and perpendicular
+Side views look 15 deg down, so horizontal rings show as ellipses (front half solid, back half faint).
 Each number maps to one output of pipeline/06_qsm.py, so the comparison is one-to-one.
 """
 import argparse
@@ -26,6 +28,7 @@ from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")
+import matplotlib.patches  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import open3d as o3d  # noqa: E402
@@ -33,7 +36,11 @@ from matplotlib.backends.backend_pdf import PdfPages  # noqa: E402
 from scipy.spatial import cKDTree  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-RED, BLUE, AMBER = "#d7191c", "#2c7bb6", "#e69f00"
+RED, BLUE, AMBER, GREY = "#d7191c", "#2c7bb6", "#e69f00", "#7a7a7a"
+ELEV = math.radians(15)                                    # side views look this far down: rings read as rings
+# Flight the plot's cloud was made from, printed on the sheet (the field team needs it to judge what was pruned
+# since). MIR3: the orbit photos DJI_202602251123_005 behind the Metashape project; MIR1/MIR2 not recorded here.
+SCAN_DATES = {"MIR3": "25 Feb 2026"}
 COMPASS = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
 
 
@@ -122,17 +129,18 @@ def geometry(cloud, g, m):
 
     r_trunk = m["trunk_diameter_equiv_cm"] / 200
     up = [0, 0, 1.0]
-    # each line: (mark number, colour, 3D polyline, style); the label sits on the first point
-    lines = [(1, RED, _ring(trunk_at(0.30), up, r_trunk + 0.03), "-"),
-             (2, RED, _ring(trunk_at(crotch), up, r_trunk + 0.03), "--")]
+    # each mark: (number, colour, 3D points, kind). kind: ring (tape / caliper), height (arrow from the soil,
+    # drawn beside the trunk), axis (dotted limb centreline, to recognise the limb), angle (vertical vs limb)
+    lines = [(1, RED, _ring(trunk_at(0.30), up, r_trunk + 0.03), "ring"),
+             (2, RED, np.vstack([[trunk_at(h) for h in np.linspace(0, crotch, 12)], [[r_trunk + 0.1, 0, 0]]]), "height")]
     for k, (num, col) in enumerate(((3, BLUE), (6, AMBER))):
         if k < len(lim):
             L = lim[k]
-            lines.append((None, col, L["centre"], ":"))                     # which limb (centreline, first 60 cm)
-            lines.append((num, col, _ring(L["p10"], L["axis10"], L["d10_cm"] / 200 + 0.02), "-"))
+            lines.append((None, col, L["centre"], "axis"))
+            lines.append((num, col, _ring(L["p10"], L["axis10"], L["d10_cm"] / 200 + 0.02), "ring"))
     if lim:
         j = lim[0]["junction"]
-        lines.append((4, BLUE, np.array([j + [0, 0, 0.35], j, lim[0]["tip30"]]), "-."))   # vertical reference vs limb
+        lines.append((4, BLUE, np.array([j + [0, 0, 0.35], j, lim[0]["tip30"]]), "angle"))
 
     model = {}
     model[1] = {"what": "trunk girth at 0.30 m", "unit": "cm", "value": round(math.pi * m["trunk_diameter_equiv_cm"], 1),
@@ -178,13 +186,21 @@ def _badge(ax, k, xy, txt_xy, col):
                 arrowprops=dict(arrowstyle="-", color="black", lw=0.8, shrinkA=0, shrinkB=1))
 
 
-def side(ax, cloud, lines, height, bearing, title, zoom=None, n_pts=140000):
-    """Side view from a camera standing at compass `bearing` from the tree, looking at it.
-    Grey scan points; each measurement drawn as a line or ring at the exact spot.
-    zoom=(half_width_m, top_m): close-up of the trunk and crotch (no height arrow)."""
+def _project(p, bearing):
+    """Screen coordinates for a camera standing at compass `bearing` from the tree, looking at it ELEV down:
+    (across, up, depth towards the camera). The trunk base is at the origin, so the soil there stays at 0."""
     b = math.radians(bearing)
-    right = np.array([-math.cos(b), math.sin(b), 0.0])
-    u, z = cloud @ right, cloud[:, 2]
+    right = np.array([-math.cos(b), math.sin(b), 0.0]); toward = np.array([math.sin(b), math.cos(b), 0.0])
+    d = p @ toward
+    return p @ right, math.cos(ELEV) * p[:, 2] - math.sin(ELEV) * d, d
+
+
+def side(ax, cloud, lines, bearing, title, zoom=None, n_pts=140000):
+    """Side view from a camera standing at compass `bearing` from the tree, looking 15 deg down at it.
+    Grey scan points; each measurement drawn at the exact spot: rings as ellipses (front half solid,
+    back half faint), the crotch height as an arrow from the soil beside the trunk.
+    zoom=(half_width_m, top_m): close-up of the trunk and crotch; otherwise the whole tree, trunk marks only."""
+    u, z, _ = _project(cloud, bearing)
     lo = cloud[:, 2] < 0.5
     cu = float(np.median(u[lo])) if lo.any() else float(np.median(u))
     if zoom:
@@ -196,22 +212,49 @@ def side(ax, cloud, lines, height, bearing, title, zoom=None, n_pts=140000):
         idx = np.random.default_rng(0).choice(len(cloud), min(n_pts, len(cloud)), replace=False)
         ax.scatter(u[idx], z[idx], s=0.2, c="#a3a3a3", lw=0, rasterized=True, zorder=1)
         span = max(np.ptp(u), np.ptp(z))
-        lines = [ln for ln in lines if ln[0] in (1, 2)]      # full view: trunk marks only, details in the close-ups
+        lines = [ln for ln in lines if ln[0] in (1, 2)]
     slots = {"L": [], "R": []}
-    for k, col, pl, ls in lines:
-        pu, pz = pl @ right, pl[:, 2]
-        lw = 2.4 if ls in ("-", "--") else 1.8
-        ax.plot(pu, pz, ls=ls, color=col if ls != "-." else "black", lw=lw if ls != "-." else 1.2, zorder=4,
-                path_effects=_halo(lw), solid_capstyle="round")
-        if ls == "-.":                                      # angle: vertical reference dashed black, limb axis coloured
+    side1 = "R"
+    step = (0.1 if zoom else 0.075) * span
+    for k, col, pts, kind in lines:
+        if kind == "height":                                # pts: trunk centreline soil -> crotch, then (offset, 0, 0)
+            pu, pz, _ = _project(pts[:-1], bearing)
+        else:
+            pu, pz, pd = _project(pts, bearing)
+        sidek = "R" if np.median(pu) >= cu else "L"
+        if kind == "height":
+            sidek = "L" if side1 == "R" else "R"            # away from the girth badge
+            sg = 1 if sidek == "R" else -1
+            x = (pu.max() if sg > 0 else pu.min()) + sg * pts[-1][0]   # just outside the trunk, even if it leans
+            ax.annotate("", (x, pz[-1]), (x, 0), arrowprops=dict(arrowstyle="<|-|>", color=col, lw=2.2), zorder=4)
+            ax.plot([pu[-1], x + sg * 0.04], [pz[-1]] * 2, color=col, lw=1.4, zorder=4)
+            pu, pz, i = np.array([x]), np.array([0.5 * pz[-1]]), 0
+        elif kind == "ring":
+            front = pd >= pd.mean()
+            ax.plot(pu, pz, color=col, lw=1.0, alpha=0.45, zorder=3)
+            ax.plot(np.where(front, pu, np.nan), np.where(front, pz, np.nan), color=col, lw=2.6, zorder=4,
+                    path_effects=_halo(2.6), solid_capstyle="round")
+            i = int(np.argmax(pu)) if sidek == "R" else int(np.argmin(pu))
+            if k == 1:
+                side1 = sidek
+        elif kind == "axis":
+            ax.plot(pu, pz, ls=":", color=col, lw=1.8, zorder=4, path_effects=_halo(1.8))
+        elif kind == "angle":                               # vertical reference dashed black, limb axis coloured
+            ax.plot(pu[:2], pz[:2], ls="--", color="black", lw=1.2, zorder=4, path_effects=_halo(1.2))
             ax.plot(pu[1:], pz[1:], color=col, lw=2.4, zorder=5, path_effects=_halo(2.4))
+            i = 0
         if k is None:
             continue
-        i = int(np.argmax(pu)) if np.median(pu) >= cu else int(np.argmin(pu))
-        if ls == "-.":
-            i = 0
-        sidek = "R" if np.median(pu) >= cu else "L"
-        ly = max([pz[i]] + [y + (0.1 if zoom else 0.075) * span for y in slots[sidek]])
+        ly = max([pz[i]] + [y + step for y in slots[sidek]])
+        if zoom and ly > 0.93 * top:
+            # high crotch: stacking upwards runs into the title; take the free spot nearest the mark instead,
+            # on this side first, above or below
+            other = "L" if sidek == "R" else "R"
+            cands = [(abs(kk), sd != sidek, pz[i] + kk * step, sd) for kk in np.arange(-8, 8.5, 0.5) for sd in (sidek, other)]
+            for _, _, y, sd in sorted(cands):
+                if 0.05 * top <= y <= 0.93 * top and all(abs(y - o) >= 0.9 * step for o in slots[sd]):
+                    sidek, ly = sd, y
+                    break
         slots[sidek].append(ly)
         _badge(ax, k, (pu[i], pz[i]), (cu + (0.78 * hw if zoom else 0.24 * span) * (1 if sidek == "R" else -1), ly), col)
     ax.axhline(0, color="#6b4f2a", lw=1)
@@ -221,155 +264,174 @@ def side(ax, cloud, lines, height, bearing, title, zoom=None, n_pts=140000):
     for s in ("top", "right", "bottom"):
         ax.spines[s].set_visible(False)
     if zoom:
-        ax.set_xlim(cu - hw, cu + hw); ax.set_ylim(-0.05, top); ax.set_yticks(np.arange(0, top, 0.5))
+        ax.set_xlim(cu - hw, cu + hw); ax.set_ylim(-0.12, top); ax.set_yticks(np.arange(0, top, 0.5))
         return
     ax.set_yticks(np.arange(0, z.max() + 0.5, 1.0))
-    # total height: dimension line at the right edge of the tree
-    x8 = np.percentile(u, 99.5) + 0.06 * span
-    ax.annotate("", (x8, height), (x8, 0), arrowprops=dict(arrowstyle="<|-|>", color=AMBER, lw=1.6), zorder=4)
-    ax.plot([x8 - 0.04 * span, x8 + 0.01 * span], [height] * 2, color=AMBER, lw=1.2, zorder=4)
-    ax.text(x8 + 0.045 * span, height * 0.5, "8", fontsize=11, fontweight="bold", ha="center", va="center", color="white",
-            bbox=dict(boxstyle="circle,pad=0.25", fc=AMBER, ec="black", lw=0.6), zorder=6)
 
 
-def top_view(ax, cloud, lim, width):
+def top_view(ax, cloud, lim):
+    """From above: which limb is A and which is B, and the compass direction A leaves towards (5)."""
     rng = np.random.default_rng(0)
     idx = rng.choice(len(cloud), min(150000, len(cloud)), replace=False)
-    ax.scatter(cloud[idx, 0], cloud[idx, 1], s=0.15, c="#a3a3a3", lw=0, rasterized=True)
-    for k, w in enumerate(width):                          # crown width (9): widest, then perpendicular
-        ax.annotate("", w[1], w[0], arrowprops=dict(arrowstyle="<|-|>", color=AMBER, lw=1.8, ls="-" if k == 0 else "--"))
-        if k == 0:
-            ax.text(*(w[1] + 0.12 * (w[1] - w[0]) / np.linalg.norm(w[1] - w[0])), "9", fontsize=11, fontweight="bold",
-                    ha="center", va="center", color="white", bbox=dict(boxstyle="circle,pad=0.25", fc=AMBER, ec="black", lw=0.6))
+    ax.scatter(cloud[idx, 0], cloud[idx, 1], s=0.15, c="#c4c4c4", lw=0, rasterized=True)
     for k, L in enumerate(lim[:2]):
         j = L["junction"][:2]; br = math.radians(L["bearing"]); v = np.array([math.sin(br), math.cos(br)])
         col = BLUE if k == 0 else AMBER
-        ax.annotate("", j + 1.3 * v, j, arrowprops=dict(arrowstyle="-|>", color="black", lw=3.2))
-        ax.annotate("", j + 1.3 * v, j, arrowprops=dict(arrowstyle="-|>", color=col, lw=2))
-        ax.text(*(j + 1.45 * v), "AB"[k], fontsize=10, fontweight="bold", ha="center", va="center", color=col)
+        ax.annotate("", j + 1.3 * v, j, arrowprops=dict(arrowstyle="-|>", color="black", lw=3.6))
+        ax.annotate("", j + 1.3 * v, j, arrowprops=dict(arrowstyle="-|>", color=col, lw=2.4))
+        ax.text(*(j + 1.5 * v), f"{'AB'[k]}  {compass(L['bearing'])}" if k == 0 else "B", fontsize=11, fontweight="bold",
+                ha="center", va="center", color=col, path_effects=_halo(1))
         if k == 0:
             _badge(ax, 5, tuple(j + 0.7 * v), tuple(j + 0.7 * v + 0.45 * np.array([v[1], -v[0]])), BLUE)
+    ax.plot(0, 0, "o", ms=7, mfc="#6b4f2a", mec="black", zorder=5)
     x0, y1 = cloud[:, 0].min(), cloud[:, 1].max()
     ax.annotate("N", (x0, y1), (x0, y1 - 0.6), ha="center", fontsize=11, fontweight="bold",
                 arrowprops=dict(arrowstyle="-|>", lw=1.5))
     ax.plot([x0, x0 + 1], [cloud[:, 1].min()] * 2, color="black", lw=2)
     ax.text(x0 + 0.5, cloud[:, 1].min() + 0.08, "1 m", ha="center", fontsize=8)
     ax.set_aspect("equal"); ax.set_xticks([]); ax.set_yticks([])
-    ax.set_title("from above, north up\narrows: direction each scaffold leaves", fontsize=10, loc="left")
+    ax.set_title("from above, north up: which limb is A and B\n(brown dot = trunk base; arrow = where the limb points)", fontsize=10, loc="left")
     for s in ax.spines.values():
         s.set_visible(False)
 
 
-def plot_map(ax, t, m):
+def _north(ax, frac=0.1):
+    xl, yl = ax.get_xlim(), ax.get_ylim()
+    xn, top, dy = xl[1] - 0.07 * (xl[1] - xl[0]), yl[1] - 0.03 * (yl[1] - yl[0]), frac * (yl[1] - yl[0])
+    ax.annotate("N", (xn, top), (xn, top - dy), ha="center", va="top", fontsize=11, fontweight="bold",
+                arrowprops=dict(arrowstyle="-|>", lw=1.5))
+
+
+def plot_map(ax_all, ax_near, t, m, radius=15.0):
+    """Two maps, both centred on the tree, in metres east / north of it. Overview: every tree of the plot as a
+    dot, this one red, the close-up window as a square (no labels: 200 labels do not read). Close-up: the
+    +-radius m around the tree, crowns from the scan and every tree labelled, to find it in the row."""
     plot = t.split("_")[0]
     rows = []
     for f in sorted((ROOT / "work" / plot / "trees").glob("*/06_qsm_tree.json")):
         mm = json.loads(f.read_text())["metrics"]
-        rows.append((f.parent.name, mm["base_x"], mm["base_y"], mm["crown_diameter_max_m"]))
-    x0, y0 = min(r[1] for r in rows), min(r[2] for r in rows)
+        rows.append((f.parent.name, mm["base_x"] - m["base_x"], mm["base_y"] - m["base_y"], mm["crown_diameter_max_m"]))
+    xy = np.array([[r[1], r[2]] for r in rows])
+    ax_all.scatter(xy[:, 0], xy[:, 1], s=5, c="#8a8a8a", lw=0)
+    ax_all.plot(0, 0, "o", ms=9, mfc=RED, mec="black", zorder=3)
+    ax_all.add_patch(plt.Rectangle((-radius, -radius), 2 * radius, 2 * radius, fill=False, ec=RED, lw=1.2, zorder=2))
+    ax_all.set_aspect("equal"); ax_all.margins(0.08); ax_all.autoscale_view()
+    ax_all.tick_params(labelsize=7); ax_all.grid(alpha=0.3)
+    ax_all.set_xlabel("m east of the tree", fontsize=8); ax_all.set_ylabel("m north", fontsize=8)
+    ax_all.set_title(f"plot {plot}: all {len(rows)} trees\n(red = this tree, square = map on the right)", fontsize=10, loc="left")
+    _north(ax_all)
+
     for name, x, y, cd in rows:
+        if max(abs(x), abs(y)) > radius + 3:
+            continue
         me = name == t
-        ax.add_patch(plt.Circle((x - x0, y - y0), cd / 2, fc=RED if me else "#dddddd", ec="black" if me else "#999999",
-                                lw=1.5 if me else 0.5, alpha=0.9 if me else 1, zorder=2 if me else 1))
-        ax.text(x - x0, y - y0, name.split("_")[1], ha="center", va="center", fontsize=8,
-                fontweight="bold" if me else "normal", color="white" if me else "black", zorder=3)
-    ax.set_aspect("equal"); ax.autoscale_view()
-    ax.margins(0.08)
-    ax.set_xlabel("m east (from the westmost tree)", fontsize=8); ax.set_ylabel("m north", fontsize=8)
-    ax.tick_params(labelsize=7); ax.grid(alpha=0.3)
-    ax.set_title(f"plot {plot}: tree positions from the scan (circle = crown)", fontsize=10, loc="left")
-    xl, yl = ax.get_xlim(), ax.get_ylim()
-    ax.annotate("N", (xl[1] - 1, yl[1] - 0.5), (xl[1] - 1, yl[1] - 3), ha="center", fontsize=11, fontweight="bold",
-                arrowprops=dict(arrowstyle="-|>", lw=1.5))
+        ax_near.add_patch(plt.Circle((x, y), cd / 2, fc=RED if me else "#e3e3e3", ec="black" if me else "#999999",
+                                     lw=1.5 if me else 0.6, alpha=0.9 if me else 1, zorder=2 if me else 1))
+        ax_near.text(x, y, name.split("_")[1], ha="center", va="center", fontsize=9 if me else 8,
+                     fontweight="bold" if me else "normal", color="white" if me else "black", zorder=3, clip_on=True)
+    ax_near.set_xlim(-radius, radius); ax_near.set_ylim(-radius, radius); ax_near.set_aspect("equal")
+    ax_near.tick_params(labelsize=7); ax_near.grid(alpha=0.3)
+    ax_near.set_xlabel("m east of the tree", fontsize=8)
+    ax_near.set_title(f"around the tree, {2 * radius:.0f} m x {2 * radius:.0f} m\n(circle = crown in the scan)", fontsize=10, loc="left")
+    _north(ax_near)
     # nearest neighbours: distance and bearing (to check the right tree in the row)
-    me = next(r for r in rows if r[0] == t)
-    nb = sorted(((math.hypot(r[1] - me[1], r[2] - me[2]), math.degrees(math.atan2(r[1] - me[1], r[2] - me[2])) % 360, r[0])
-                 for r in rows if r[0] != t))[:3]
+    nb = sorted(((math.hypot(x, y), math.degrees(math.atan2(x, y)) % 360, name) for name, x, y, _ in rows if name != t))[:3]
     return nb
 
 
 TABLE = [
     # num, priority, colour, what, how, tool, unit
-    (1, "P1", RED, "Trunk girth at 30 cm", "Tape around the trunk, horizontal, 30 cm above the soil on the uphill side", "tape", "cm"),
-    (2, "P1", RED, "Crotch height", "Soil to the point where the first scaffold leaves the trunk (lower edge of the fork)", "tape / pole", "m"),
-    (3, "P2", BLUE, "Scaffold A diameter", "The largest scaffold (blue; 5 gives its direction). Caliper 10 cm above its junction, perpendicular to the limb; 2 readings at 90 deg", "caliper", "cm"),
-    (4, "P2", BLUE, "Scaffold A angle", "Angle from vertical of its first 30 cm (phone inclinometer laid on the limb; vertical = 0 deg)", "phone", "deg"),
-    (5, "P2", BLUE, "Scaffold A bearing", "Compass direction the limb leaves towards (stand at the trunk, look along the limb)", "phone compass", "deg"),
-    (6, "P3", AMBER, "Scaffold B diameter", "Second scaffold (amber), caliper 10 cm above its junction, 2 readings", "caliper", "cm"),
-    (7, "P3", AMBER, "Number of scaffolds", "Limbs leaving the trunk head with their own stem of about one trunk diameter or more", "eye", "count"),
-    (8, "P3", AMBER, "Total height", "Soil to the highest shoot", "pole", "m"),
-    (9, "P3", AMBER, "Crown width", "On the ground under the crown: widest extent, then perpendicular to it", "tape", "m / m"),
+    (1, "Must", RED, "Trunk girth at 30 cm", "Tape around the trunk, level, 30 cm above the soil (red ring)", "tape", "cm"),
+    (2, "Must", RED, "Crotch height", "Soil to the point where the first scaffold leaves the trunk, i.e. the bottom of the fork (red arrow)", "tape", "m"),
+    (3, "Should", BLUE, "Scaffold A diameter", "Scaffold A is the thickest limb (blue; page 1 shows which). Caliper 10 cm above where it leaves the trunk, across the limb; 2 readings at 90 deg", "caliper", "cm"),
+    (4, "Should", BLUE, "Scaffold A angle", "Angle of its first 30 cm from vertical (phone inclinometer laid on the limb; straight up = 0 deg)", "phone", "deg"),
+    (5, "Should", BLUE, "Scaffold A direction", "Compass direction the limb points to (stand at the trunk, look along the limb)", "phone compass", "deg"),
+    (6, "Should", AMBER, "Scaffold B diameter", "The second limb (amber), caliper 10 cm above where it leaves the trunk, 2 readings", "caliper", "cm"),
+    (7, "Should", GREY, "Number of scaffolds", "Main limbs leaving the trunk at the fork. If unsure, write both, e.g. '2 or 3'", "eye", "count"),
+    (8, "Optional", GREY, "Total height", "Soil to the highest shoot. An estimate is fine; circle one:  measured / estimated", "pole / eye", "m"),
+    (9, "Optional", GREY, "Crown width", "Widest spread of the branches, then across it. An estimate is fine; circle one:  measured / estimated", "tape / eye", "m / m"),
 ]
 
 
-def table(ax):
+def table(ax, plot):
     ax.axis("off")
     y = 1.0
-    hdr = ["#", "Pri.", "Measurement", "How", "Tool", "Value", "Unit"]
-    xs = [0.0, 0.035, 0.075, 0.24, 0.75, 0.84, 0.96]
+    hdr = ["#", "", "Measurement", "How", "Tool", "Value", "Unit"]
+    xs = [0.0, 0.035, 0.105, 0.265, 0.75, 0.84, 0.96]
     for x, h in zip(xs, hdr):
         ax.text(x, y, h, fontsize=8.5, fontweight="bold", va="top", transform=ax.transAxes)
     y -= 0.055
+    import textwrap
     for num, pri, col, what, how, tool, unit in TABLE:
         ax.text(xs[0], y, str(num), fontsize=9, fontweight="bold", color="white", va="top", transform=ax.transAxes,
                 bbox=dict(boxstyle="circle,pad=0.2", fc=col, ec="black", lw=0.5))
-        ax.text(xs[1], y, pri, fontsize=8.5, va="top", transform=ax.transAxes)
-        ax.text(xs[2], y, what, fontsize=8, va="top", transform=ax.transAxes, wrap=True)
-        import textwrap
-        ax.text(xs[3], y, "\n".join(textwrap.wrap(how, 92)), fontsize=7.5, va="top", transform=ax.transAxes)
+        ax.text(xs[1], y, pri, fontsize=8.5, va="top", transform=ax.transAxes, fontweight="bold" if pri == "Must" else "normal",
+                style="italic" if pri == "Optional" else "normal")
+        ax.text(xs[2], y, what, fontsize=8, va="top", transform=ax.transAxes)
+        ax.text(xs[3], y, "\n".join(textwrap.wrap(how, 90)), fontsize=7.5, va="top", transform=ax.transAxes)
         ax.text(xs[4], y, tool, fontsize=8, va="top", transform=ax.transAxes)
         ax.add_patch(plt.Rectangle((xs[5], y - 0.07), 0.1, 0.075, fill=False, lw=0.8, transform=ax.transAxes))
         ax.text(xs[6], y, unit, fontsize=8, va="top", transform=ax.transAxes)
         y -= 0.1
-    ax.text(0, y - 0.01, "Notes: note any marked part pruned or broken since the scan (scan date: see metadata). "
+    when = f"drone flight of {SCAN_DATES[plot]}" if plot in SCAN_DATES else "flight date not recorded here"
+    ax.text(0, y - 0.01, f"Notes: note any marked part pruned or broken since the scan ({when}). "
             "Photo of the trunk with the tape at 30 cm, and one of each scaffold with the caliper.", fontsize=7.5,
             va="top", transform=ax.transAxes, style="italic")
 
 
 def make(t, out):
     cloud, g, m = load(t)
-    lines, model, lim, width = geometry(cloud, g, m)
+    lines, model, lim, _ = geometry(cloud, g, m)
     od = out / t; od.mkdir(parents=True, exist_ok=True)
     lat, lon = utm_to_latlon(m["base_x"], m["base_y"])
 
     def page1(fig):
         gs = fig.add_gridspec(2, 12, height_ratios=[1, 1], hspace=0.16, wspace=0.6, left=0.04, right=0.99, top=0.9, bottom=0.03)
-        side(fig.add_subplot(gs[0, 0:4]), cloud, lines, m["height_m"], 180, "whole tree from the south")
-        top_view(fig.add_subplot(gs[0, 4:8]), cloud, lim, width)
+        side(fig.add_subplot(gs[0, 0:4]), cloud, lines, 180, "whole tree from the south")
+        top_view(fig.add_subplot(gs[0, 4:8]), cloud, lim)
         zoom = (0.6, float(m["crotch_height_m"]) + 0.8)
         views = [(180, "close-up from the south"), (270, "from the west"), (0, "from the north"), (90, "from the east")]
         for c, (bb, ti) in enumerate(views):
-            side(fig.add_subplot(gs[1, 3 * c:3 * c + 3]), cloud, lines, m["height_m"], bb, ti, zoom=zoom)
+            side(fig.add_subplot(gs[1, 3 * c:3 * c + 3]), cloud, lines, bb, ti, zoom=zoom)
         lg = fig.add_subplot(gs[0, 8:12]); lg.axis("off")
-        leg = [(RED, "-", "P1 trunk: tape ring at 30 cm (1),\n     crotch height (2, dashed)"),
-               (BLUE, ":", "P2 scaffold A, the largest: dotted = its axis,\n     first 60 cm (to recognise the limb)"),
-               (BLUE, "-", "     caliper ring 10 cm above the junction (3),\n     angle vs vertical (4), bearing from above (5)"),
-               (AMBER, "-", "P3 scaffold B caliper ring (6); count (7, table);\n     height (8, arrow); crown width (9, from above)"),
-               ("#a3a3a3", "o", "scan points")]
-        for k, (c, ls, txt) in enumerate(leg):
-            y = 0.9 - 0.13 * k
-            if ls == "o":
-                lg.scatter([0.03], [y + 0.02], s=30, c=c, transform=lg.transAxes)
-            else:
-                lg.plot([0, 0.06], [y + 0.02] * 2, ls=ls, color=c, lw=2.4, transform=lg.transAxes)
-            lg.text(0.09, y + 0.02, txt, fontsize=8.5, va="center", transform=lg.transAxes)
-        lg.text(0, 0.02, "Numbers = rows of the table on page 2.\nMeasure where the line is drawn.\nScan = drone photogrammetry: the tree may have been\npruned since, note any marked part that is gone.", fontsize=8, transform=lg.transAxes)
+        leg = [(RED, "ring", "Trunk (must)\n  1  tape around the trunk at 30 cm"),
+               (RED, "arrow", "  2  height of the fork, from the soil"),
+               (BLUE, "ring", "Scaffold A, the thickest limb (should)\n  3  caliper 10 cm above the fork"),
+               (BLUE, "angle", "  4  angle from vertical (black dashed)\n  5  direction it points (from above)"),
+               (AMBER, "ring", "Scaffold B, the second limb (should)\n  6  caliper 10 cm above the fork"),
+               (BLUE, ":", "dotted: the limb's first 60 cm, to find it"),
+               (GREY, "none", "7 count the scaffolds; 8 height and 9 crown\nwidth are optional: on page 2 only")]
+        for k, (c, kind, txt) in enumerate(leg):
+            y = 0.93 - 0.115 * k
+            if kind == "ring":
+                lg.add_patch(matplotlib.patches.Ellipse((0.04, y), 0.07, 0.035, fill=False, ec=c, lw=2.2, transform=lg.transAxes))
+            elif kind == "arrow":
+                lg.annotate("", (0.04, y + 0.05), (0.04, y - 0.05), xycoords=lg.transAxes,
+                            arrowprops=dict(arrowstyle="<|-|>", color=c, lw=2, mutation_scale=14))
+            elif kind == "angle":
+                lg.plot([0.02, 0.02], [y - 0.03, y + 0.04], ls="--", color="black", lw=1.2, transform=lg.transAxes)
+                lg.plot([0.02, 0.07], [y - 0.03, y + 0.03], color=c, lw=2.4, transform=lg.transAxes)
+            elif kind == ":":
+                lg.plot([0, 0.08], [y] * 2, ls=":", color=c, lw=2.4, transform=lg.transAxes)
+            lg.text(0.11, y, txt, fontsize=8.5, va="center", transform=lg.transAxes)
+        lg.text(0, 0.0, "Numbers = rows of the table on page 2.\nMeasure where it is drawn.\n"
+                "Side views look slightly down, so the rings show as ellipses.\n"
+                "The scan may predate pruning: note any marked part that is gone.", fontsize=7.8, transform=lg.transAxes)
         fig.suptitle(f"Ground truth, tree {t}: what to measure", x=0.05, ha="left", fontsize=14, fontweight="bold")
 
     def page2(fig):
-        gs = fig.add_gridspec(2, 2, height_ratios=[1, 1.15], width_ratios=[1, 1], hspace=0.2, wspace=0.15,
-                              left=0.07, right=0.97, top=0.9, bottom=0.03)
-        nb = plot_map(fig.add_subplot(gs[0, 0]), t, m)
-        tx = fig.add_subplot(gs[0, 1]); tx.axis("off")
+        gs = fig.add_gridspec(2, 3, height_ratios=[1, 1.15], width_ratios=[0.85, 1, 1.05], hspace=0.25, wspace=0.18,
+                              left=0.06, right=0.97, top=0.88, bottom=0.03)
+        nb = plot_map(fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[0, 1]), t, m)
+        tx = fig.add_subplot(gs[0, 2]); tx.axis("off")
         s = (f"Tree {t}\n\nUTM 30N (EPSG:25830)\n  E {m['base_x']:.2f}   N {m['base_y']:.2f}\n"
              f"Lat/lon (WGS84, for a phone)\n  {lat:.6f}, {lon:.6f}\n\nNearest trees (to confirm the right one):\n")
         s += "\n".join(f"  {n.split('_')[1]}: {d:.1f} m to the {compass(b)} ({b:.0f} deg)" for d, b, n in nb)
-        s += (f"\n\nScan: height {m['height_m']} m, crown about {m['crown_diameter_max_m']} m wide,\n"
-              f"{m['n_scaffolds']} scaffolds; scaffold A leaves towards the "
-              f"{compass(lim[0]['bearing']) if lim else '?'}.")
+        s += (f"\n\nScaffold A (the thickest limb)\nleaves towards the "
+              f"{compass(lim[0]['bearing']) if lim else '?'}.")   # model height, width and count stay off: blind
         s += "\n\nMeasured by: ____________   Date: __________"
         tx.text(0, 1, s, fontsize=9, va="top", family="monospace", transform=tx.transAxes)
-        table(fig.add_subplot(gs[1, :]))
+        table(fig.add_subplot(gs[1, :]), t.split("_")[0])
         fig.suptitle(f"Ground truth, tree {t}: where it is and the measurement sheet", x=0.07, ha="left", fontsize=14, fontweight="bold")
 
     with PdfPages(od / "sheet.pdf") as pdf:
