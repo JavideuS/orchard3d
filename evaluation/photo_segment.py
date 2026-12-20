@@ -2,8 +2,11 @@
 "Segmentation").
 
     python evaluation/photo_segment.py <photo_dir> [--plot MIR3] [--trees MIR3_T51 ...] [--jobs 4] [--debug]
+        [--poses metashape|refined]
 
-Default trees: pipeline_paths.SHOWCASE_TREES. Needs work/photos/<plot>/photo_poses.csv (evaluation/photo_pose.py).
+Default trees: pipeline_paths.SHOWCASE_TREES. Needs work/photos/<plot>/photo_poses.csv (evaluation/photo_pose.py) for
+the photos of each orbit; cameras from evaluation/photo_cameras.py (Metashape poses by default; --poses refined: the
+angles fitted against the scan, results in masks_refined/).
 
 The non-green rule (photo_pose.tree_mask) takes dry grass, bare soil and the road for tree and loses sunlit
 lichen-yellow bark. Parallax tells them apart without any model or scan: every pixel is sent along its ray to
@@ -32,7 +35,6 @@ masks/params.json; --debug also writes masks/debug/<photo>.jpg (photo | non-gree
 ~25 s per photo (4 jobs: ~35 min for the four orbits).
 """
 import argparse
-import csv
 import json
 import sys
 import time
@@ -47,7 +49,8 @@ from scipy import ndimage as ndi
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "evaluation")); sys.path.insert(0, str(ROOT / "pipeline"))
 from photo_trees import read_meta  # noqa: E402
-from photo_pose import excess_green, refined_camera, tree_mask  # noqa: E402
+from photo_cameras import SOURCES, default_source, folder, load_poses, photo_camera  # noqa: E402
+from photo_pose import excess_green, tree_mask  # noqa: E402
 from pipeline_paths import SHOWCASE_TREES, tree_dir  # noqa: E402
 
 S = 0.5            # mask scale (as photo_compare.S)
@@ -157,7 +160,7 @@ def keep_big(m, min_px, seeds=None, share=0.0):
 def segment(name, tree, ctx, photo_dir):
     """Mask of one photo (whole image at S) + the box and the non-green mask (for --debug)."""
     meta, poses, orbit, pts, B = ctx["meta"], ctx["poses"], ctx["orbit"], ctx["pts"], ctx["bases"]
-    cam = refined_camera(meta[name], poses[name])
+    cam = photo_camera(meta[name], poses[name])
     full, I = small(photo_dir / name)
     colour, _ = tree_mask(None, S, image=full)
     shape = I.shape[:2]
@@ -171,7 +174,7 @@ def segment(name, tree, ctx, photo_dir):
     c, coef = ground_plane(tree, B)
     X = ground_points(cam, rays(cam, box), c, coef)
     hit = np.isfinite(X[..., 0])
-    cams = {n: refined_camera(meta[n], poses[n]) for n in orbit if n != name}     # K nearest orbit photos
+    cams = {n: photo_camera(meta[n], poses[n]) for n in orbit if n != name}     # K nearest orbit photos
     near = sorted((float(np.linalg.norm(cj.c - cam.c)), n) for n, cj in cams.items())
     near = [n for d, n in near if MIN_BASE <= d <= MAX_BASE][:K]
     diffs = []
@@ -205,16 +208,16 @@ def segment(name, tree, ctx, photo_dir):
     return out, box, colour
 
 
-def run_tree(tree, plot, photo_dir, debug):
+def run_tree(tree, plot, photo_dir, debug, source):
     t0 = time.time()
-    poses = {r["photo"]: r for r in csv.DictReader(open(ROOT / "work" / "photos" / plot / "photo_poses.csv"))}
+    poses = load_poses(plot, source)
     meta = {r["FileName"]: r for r in read_meta(photo_dir)}
     B = bases(plot)
     d = tree_dir(tree)
     pts = np.asarray(o3d.io.read_point_cloud(str(d / "01_clean.ply")).points)[::10] + B[tree]
     orbit = sorted(n for n, p in poses.items() if p["tree"] == tree)
     ctx = {"meta": meta, "poses": poses, "orbit": orbit, "pts": pts, "bases": B}
-    out = ROOT / "work" / "photos" / plot / "masks"; (out / "debug").mkdir(parents=True, exist_ok=True)
+    out = ROOT / "work" / "photos" / plot / folder("masks", source); (out / "debug").mkdir(parents=True, exist_ok=True)
     for n in orbit:
         m, box, colour = segment(n, tree, ctx, photo_dir)
         Image.fromarray(m).save(out / (n[:-4] + ".png"))
@@ -235,12 +238,14 @@ def main():
     ap.add_argument("--trees", nargs="+", default=SHOWCASE_TREES)
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--debug", action="store_true", help="masks/debug/<photo>.jpg: photo | non-green mask | this mask")
+    ap.add_argument("--poses", choices=SOURCES, default=None, help="cameras (default: metashape if the plot has its project)")
     a = ap.parse_args()
-    out = ROOT / "work" / "photos" / a.plot / "masks"; out.mkdir(parents=True, exist_ok=True)
-    (out / "params.json").write_text(json.dumps(PARAMS, indent=1))
+    source = a.poses or default_source(a.plot)
+    out = ROOT / "work" / "photos" / a.plot / folder("masks", source); out.mkdir(parents=True, exist_ok=True)
+    (out / "params.json").write_text(json.dumps({**PARAMS, "poses": source}, indent=1))
     with ProcessPoolExecutor(min(a.jobs, len(a.trees))) as ex:
         for t, n, s in ex.map(run_tree, a.trees, [a.plot] * len(a.trees), [a.photo_dir] * len(a.trees),
-                              [a.debug] * len(a.trees)):
+                              [a.debug] * len(a.trees), [source] * len(a.trees)):
             print(f"{t}: {n} photos, {s / 60:.1f} min", flush=True)
     print("wrote", out)
 

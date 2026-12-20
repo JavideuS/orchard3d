@@ -42,6 +42,9 @@ GIVEN = "given"
 # tree. All four have verdict usable. Order: T51 first (most visible fine wood, reference orbit).
 SHOWCASE_TREES = ["MIR3_T51", "MIR3_T16", "MIR3_T56", "MIR3_T11"]
 GIVEN_SOURCES = ROOT.parent / "Dataset" / "trees_unzipped" / "trees"
+# Metashape project each plot's cloud was exported from (next to the repo, not included). MIR3: the 287 orbit photos
+# of DJI_202602251123_005, received Dec 20; their cameras are the photo checks' poses (evaluation/photo_cameras.py).
+METASHAPE_PROJECTS = {"MIR3": ROOT.parent / "tree1feb.files" / "tree1feb.psx"}
 
 
 def stage_args(stage):

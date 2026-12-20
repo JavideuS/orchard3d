@@ -4,7 +4,7 @@ Scoring a mask against the scan rewards masks that look like the scan; this does
 
     python evaluation/photo_label.py sample <photo_dir> [--plot MIR3] [--trees ...] [--per-photo 250] [--seed 0]
     python evaluation/photo_label.py serve [--plot MIR3] [--port 8765]        # then open http://127.0.0.1:8765
-    python evaluation/photo_label.py score <photo_dir> [--plot MIR3] [--mask parallax colour <png dir> ...]
+    python evaluation/photo_label.py score <photo_dir> [--plot MIR3] [--mask colour parallax sam <png dir> ...]
 
 sample: per tree (default pipeline_paths.SHOWCASE_TREES) two photos, one against the sun (backlit: dark
   limbs, the parallax mask's weak case) and one with the sun behind the camera; among the photos within
@@ -103,14 +103,15 @@ def strata(par, col, region, near):
 
 def cmd_sample(a):
     import photo_compare as pc
-    from photo_pose import refined_camera, tree_mask
+    from photo_cameras import folder, load_poses, photo_camera
+    from photo_pose import tree_mask
     from photo_trees import load_trees, read_meta
     od = out_dir(a.plot); (od / "img").mkdir(parents=True, exist_ok=True)
     if (od / "labels.csv").exists() and not a.force:
         sys.exit(f"{od / 'labels.csv'} exists: a new sample would orphan those clicks (--force to do it anyway)")
     pdir = ROOT / "work" / "photos" / a.plot
-    poses = {r["photo"]: r for r in csv.DictReader(open(pdir / "photo_poses.csv"))}
-    views = list(csv.DictReader(open(pdir / "compare" / "views.csv")))
+    poses = load_poses(a.plot); src = next(iter(poses.values()))["_source"]
+    views = list(csv.DictReader(open(pdir / folder("compare", src) / "views.csv")))
     meta = {r["FileName"]: r for r in read_meta(a.photo_dir)}
     trees_all = load_trees(a.plot)
     rng = np.random.default_rng(a.seed)
@@ -118,9 +119,9 @@ def cmd_sample(a):
     for t in a.trees:
         tree = pc.load_tree(t); neighbours = [v for k, v in trees_all.items() if k != t]
         for name, light, rel in pick_photos(t, views, meta, a.utc_offset):
-            cam = refined_camera(meta[name], poses[name])
+            cam = photo_camera(meta[name], poses[name])
             full = Image.open(a.photo_dir / name).convert("RGB")
-            par = np.asarray(Image.open(pdir / "masks" / (name[:-4] + ".png")), bool)
+            par = np.asarray(Image.open(pdir / folder("masks", src) / (name[:-4] + ".png")), bool)
             col, _ = tree_mask(None, S, image=full)
             ev = pc.evaluation_region(cam, tree, neighbours, par.shape)
             st = strata(par, col, ev["region"], ev["allm"])
@@ -350,7 +351,9 @@ def load_mask(spec, name, photo_dir, plot, cache):
         if name not in cache:
             cache[name] = tree_mask(None, S, image=Image.open(photo_dir / name).convert("RGB"))[0]
         return cache[name]
-    d = ROOT / "work" / "photos" / plot / "masks" if spec == "parallax" else Path(spec)
+    from photo_cameras import default_source, folder
+    named = {"parallax": "masks", "sam": "masks_sam"}
+    d = ROOT / "work" / "photos" / plot / folder(named[spec], default_source(plot)) if spec in named else Path(spec)
     f = d / (name[:-4] + ".png")
     return np.asarray(Image.open(f), bool) if f.exists() else None
 
@@ -390,7 +393,7 @@ def cmd_score(a):
     scopes += [(l, lambda p, l=l: p["light"] == l) for l in ("backlit", "front-lit")]
     print(f"\n{'mask':12s} {'scope':10s} {'points':>6s}  {'recall':>18s}  {'precision':>18s}  {'F1':>18s}")
     for spec in a.mask:
-        name = spec if spec in ("parallax", "colour") else Path(spec).name
+        name = spec if spec in ("parallax", "colour", "sam") else Path(spec).name
         val = {}
         for p in pts:
             m = load_mask(spec, p["photo"], a.photo_dir, a.plot, cache)
@@ -432,7 +435,7 @@ def main():
     v = sub.add_parser("serve"); v.add_argument("--port", type=int, default=8765)
     c = sub.add_parser("score"); c.add_argument("photo_dir", type=Path)
     c.add_argument("--mask", nargs="+", default=["colour", "parallax"],
-                   help="colour, parallax, or a folder of <photo>.png masks at scale S")
+                   help="colour, parallax, sam (the current pose source's masks), or a folder of <photo>.png masks at scale S")
     c.add_argument("--reps", type=int, default=1000)
     for p in (s, v, c):
         p.add_argument("--plot", default="MIR3")

@@ -2,8 +2,9 @@
 (docs/notes/photo_analysis.md, "SAM 2 test"). Default reference of evaluation/photo_compare.py.
 
     python evaluation/photo_sam.py <photo_dir> [--plot MIR3] [--trees ...] [--photos a.JPG ...] [--redo]
+        [--poses metashape|refined]
 
-Needs work/photos/<plot>/masks/ (evaluation/photo_segment.py), the SAM 2.1 base-plus weights in work/models/ and a
+Needs work/photos/<plot>/masks/ (evaluation/photo_segment.py; with --poses refined masks_refined/ -> masks_sam_refined/), the SAM 2.1 base-plus weights in work/models/ and a
 Python with torch + transformers (--sam-python, default $SAM_PY or the running Python; it needs nothing else: this script
 prepares each photo here and runs itself there as `--worker`).
 
@@ -19,7 +20,6 @@ Writes work/photos/<plot>/masks_sam/<photo>.png (1-bit, scale S, whole image; Fa
 params.json. Photos already done are skipped (--redo: all again). ~10 s per photo, < 1 GB of GPU memory.
 """
 import argparse
-import csv
 import json
 import os
 import subprocess
@@ -110,11 +110,12 @@ def worker():
 def prepare(name, rec, pose, pts, base, photo_dir, plot, tmp):
     from PIL import Image
     from scipy import ndimage as ndi
-    from photo_pose import refined_camera, tree_mask
+    from photo_cameras import folder, photo_camera
+    from photo_pose import tree_mask
     from photo_segment import tree_box
     im = Image.open(photo_dir / name).convert("RGB")
-    par = np.asarray(Image.open(ROOT / "work" / "photos" / plot / "masks" / (name[:-4] + ".png")), bool)
-    box = tree_box(refined_camera(rec, pose), pts, base, par.shape)
+    par = np.asarray(Image.open(ROOT / "work" / "photos" / plot / folder("masks", pose["_source"]) / (name[:-4] + ".png")), bool)
+    box = tree_box(photo_camera(rec, pose), pts, base, par.shape)
     if box is None:
         return name, None, None, par.shape
     y0, y1, x0, x1 = box; H, W = par.shape
@@ -136,6 +137,7 @@ def main():
     sys.path.insert(0, str(ROOT / "evaluation")); sys.path.insert(0, str(ROOT / "pipeline"))
     import open3d as o3d
     from PIL import Image
+    from photo_cameras import SOURCES, default_source, folder, load_poses
     from photo_segment import bases
     from photo_trees import read_meta
     from pipeline_paths import SHOWCASE_TREES, tree_dir
@@ -144,14 +146,16 @@ def main():
     ap.add_argument("--trees", nargs="+", default=SHOWCASE_TREES)
     ap.add_argument("--photos", nargs="+", help="only these photos")
     ap.add_argument("--redo", action="store_true")
+    ap.add_argument("--poses", choices=SOURCES, default=None, help="cameras (default: metashape if the plot has its project)")
     ap.add_argument("--sam-python", type=Path, default=Path(os.environ.get("SAM_PY", sys.executable)))
     a = ap.parse_args()
-    pdir = ROOT / "work" / "photos" / a.plot; out = pdir / "masks_sam"; out.mkdir(exist_ok=True)
+    source = a.poses or default_source(a.plot); params = {**PARAMS, "poses": source}
+    pdir = ROOT / "work" / "photos" / a.plot; out = pdir / folder("masks_sam", source); out.mkdir(exist_ok=True)
     pf = out / "params.json"
-    if pf.exists() and json.loads(pf.read_text()) != PARAMS and not a.redo:
+    if pf.exists() and json.loads(pf.read_text()) != params and not a.redo:
         sys.exit(f"{out} holds masks made with other parameters: use --redo")
-    pf.write_text(json.dumps(PARAMS, indent=1))
-    poses = {r["photo"]: r for r in csv.DictReader(open(pdir / "photo_poses.csv"))}
+    pf.write_text(json.dumps(params, indent=1))
+    poses = load_poses(a.plot, source)
     meta = {r["FileName"]: r for r in read_meta(a.photo_dir)}; B = bases(a.plot)
     pts = {t: np.asarray(o3d.io.read_point_cloud(str(tree_dir(t) / "01_clean.ply")).points)[::10] + B[t] for t in a.trees}
     names = [n for t in a.trees for n in sorted(poses) if poses[n]["tree"] == t and (not a.photos or n in a.photos)]

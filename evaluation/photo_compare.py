@@ -2,10 +2,13 @@
 branch-width numbers for the tables. Ground truth = the photo (docs/notes/photo_analysis.md, step 2-4).
 
     python evaluation/photo_compare.py <photo_dir> [--trees MIR3_T51 ...] [--plot MIR3] [--every N]
-        [--views 4] [--jobs 4]
+        [--views 4] [--jobs 4] [--poses metashape|refined] [--tol 3]
 
 Default trees: pipeline_paths.SHOWCASE_TREES (the four photo-orbit trees, the report's showcase).
-Needs work/photos/<plot>/photo_poses.csv (evaluation/photo_pose.py): the refined camera of each photo.
+Needs work/photos/<plot>/photo_poses.csv (evaluation/photo_pose.py) for the main tree of each photo. Cameras from
+evaluation/photo_cameras.py: the Metashape alignment the cloud was made from (default when the plot has its
+project), or --poses refined, the angles fitted against the scan (reads masks*_refined/, writes compare*_refined/).
+--tol other than TOL writes compare*_tol<N>/.
 
 Per photo whose main tree is one of --trees (every N-th photo), at 1/2 scale:
   - photo mask, the reference wood: --mask sam (default) = ground parallax cleaned by SAM 2
@@ -54,11 +57,12 @@ from scipy.spatial import ConvexHull, cKDTree
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "evaluation")); sys.path.insert(0, str(ROOT / "pipeline"))
 from photo_trees import load_trees, read_meta  # noqa: E402
-from photo_pose import excess_green, refined_camera, tree_mask  # noqa: E402
+from photo_cameras import SOURCES, default_source, folder, load_poses, photo_camera  # noqa: E402
+from photo_pose import excess_green, tree_mask  # noqa: E402
 from pipeline_paths import SHOWCASE_TREES, WORK, tree_dir  # noqa: E402
 
 S = 0.5               # working scale of masks and silhouettes (1 px = 3.2 mm at 6 m)
-TOL = 3               # px at S: pose residual + mask edge
+TOL = 3               # px at S: pose residual + mask edge (--tol)
 SPLAT_M = 0.01        # scan point drawn as a disc of this radius (m)
 ROI_M = 0.25          # evaluation region: margin around everything drawn (m)
 NEIGH_M = 0.15        # neighbour tree zone: their points dilated by this (m)
@@ -348,7 +352,7 @@ def evaluation_region(cam, tree, neighbours, shape):
 
 
 def analyse_photo(name, rec, pose, tree, sites, neighbours, photo_dir, keep_images=False, mask_dir=None):
-    cam = refined_camera(rec, pose)
+    cam = photo_camera(rec, pose)
     full = Image.open(photo_dir / name).convert("RGB")
     exg = excess_green(full)
     if mask_dir is None:                             # non-green rule
@@ -404,7 +408,7 @@ def pick_views(rows, n, window=25):
 
 
 def bearing(rec, pose, base):
-    cam = refined_camera(rec, pose)
+    cam = photo_camera(rec, pose)
     return math.degrees(math.atan2(cam.c[0] - base[0], cam.c[1] - base[1])) % 360
 
 
@@ -461,16 +465,24 @@ def tile_grid(rows_of_tiles, col_titles, row_titles, legend=None, tile_h=520, ti
     return out
 
 
-TITLE = {"photo": "Drone photo", "mask": "Tree found in the photo", "scan": "LiDAR scan (input)",
+TITLE = {"photo": "Drone photo", "mask": "Tree found in the photo", "scan": "Photogrammetry scan",
          "ours": "Our QSM", "pytlidar": "PyTLidar QSM", "hybrid": "Hybrid QSM"}
 HYBRID_NOTE = "Hybrid = our trunk and crotch + PyTLidar's branches."
 MASK_NOTE = {"masks_sam": "Tree in the photo = found by parallax between neighbouring photos, completed by SAM 2; "
                           "no scan or model used.",
-             "colour": "Tree in the photo = pixels that are not green (bark against grass), within 1 cm.",
+             "colour": "Tree in the photo = pixels that are not green (bark against grass).",
              "masks": "Tree in the photo = pixels that stand above the ground (they shift against the ground "
-                         "between neighbouring photos) and are not grass-green, within 1 cm."}
-SAME_CAMERA = ("Every model is drawn with the photo's own camera (position, refined angles, lens distortion), "
-               "so it lands on the same pixels as the real tree.")
+                         "between neighbouring photos) and are not grass-green."}
+SAME_CAMERA = {"metashape": "Every model is drawn with the photo's own camera (position, angles and lens from the "
+                             "photogrammetry alignment the scan was made from), so it lands on the same pixels as the real tree.",
+               "refined": "Every model is drawn with the photo's own camera (position, refined angles, lens distortion), "
+                          "so it lands on the same pixels as the real tree."}
+
+
+def within():
+    """The tolerance in words: TOL px at S, ~1.6 mm per photo pixel at the orbits' 6 m."""
+    mm = TOL * 1.6 / S
+    return "within 1 cm" if 9 <= mm < 11 else f"within {mm:.0f} mm"
 
 
 def make_figures(t, rows, tree, sites, neighbours, meta, poses, photo_dir, n_views, out, mask_dir=None):
@@ -482,6 +494,7 @@ def make_figures(t, rows, tree, sites, neighbours, meta, poses, photo_dir, n_vie
         if res:
             imgs[n] = res[2]
     figs = out / "figs"; (figs / "views").mkdir(parents=True, exist_ok=True)
+    same_camera = SAME_CAMERA[poses[views[0]]["_source"]] if views else ""
     for old in (figs / "views").glob(f"{t}_*.jpg"):  # this tool's own earlier views of the tree
         old.unlink()
     have = [m for m in MODELS if m == "scan" or m in imgs[next(iter(imgs))]["sil"]] if imgs else []
@@ -500,7 +513,7 @@ def make_figures(t, rows, tree, sites, neighbours, meta, poses, photo_dir, n_vie
     # 1. overlays: rows = views around the tree, columns = photo | each representation on the photo
     tile_grid([[ov(v, m) for m in cols] for v in vrows], [TITLE[m] for m in cols], rt,
               title=f"{name}: the scan and each model drawn on the drone photo",
-              notes=[SAME_CAMERA, "Rows: photos from four sides of the tree (bearing of the drone from the tree). "
+              notes=[same_camera, "Rows: photos from four sides of the tree (bearing of the drone from the tree). "
                      + HYBRID_NOTE]).save(figs / f"{t}_overlays.jpg", quality=88)
 
     # 2. errors: what the photo counts as tree, then each representation scored against it
@@ -513,8 +526,8 @@ def make_figures(t, rows, tree, sites, neighbours, meta, poses, photo_dir, n_vie
               [TITLE["mask"]] + [TITLE[m] for m in have], rt,
               captions=[[""] + [err_caption(v, m) for m in have] for v in vrows],
               title=f"{name}: where each model agrees with the tree in the photo",
-              notes=[MASK_NOTE["colour" if mask_dir is None else mask_dir.name],
-                     "Recall = share of the photo's tree the model covers; precision = share of the model on it (within 1 cm).",
+              notes=[MASK_NOTE["colour" if mask_dir is None else mask_dir.name.removesuffix("_refined")],
+                     f"Recall = share of the photo's tree the model covers; precision = share of the model on it ({within()}).",
                      "The scan column is the reference level: what it misses or adds comes from the scan or the mask, not the models."],
               legend=[("tree in the photo, covered by the model", ERR["hit"]),
                       ("tree in the photo, missed by the model", ERR["missed"]),
@@ -540,18 +553,20 @@ def make_figures(t, rows, tree, sites, neighbours, meta, poses, photo_dir, n_vie
                        for m in have]
     tile_grid([[boxed(ov(v, m)) for m in cols], zrow], [TITLE[m] for m in cols], ["whole tree", "zoom"],
               title=f"{name}, photo from {by_b[v]:.0f}°: close-up where the models differ most",
-              notes=[SAME_CAMERA, "Zoom: the white box above, at the photo's full resolution; each model as a "
+              notes=[same_camera, "Zoom: the white box above, at the photo's full resolution; each model as a "
                      "see-through fill with an outline, so the real branch shows underneath. " + HYBRID_NOTE],
               tile_h=600).save(figs / f"{t}_zoom.jpg", quality=90)
 
     for v in vrows:                                  # single views at full tile size, for slides
         tile_grid([[ov(v, m) for m in cols]], [TITLE[m] for m in cols], [""], tile_h=800,
-                  title=f"{name}, photo from {by_b[v]:.0f}°", notes=[SAME_CAMERA]
+                  title=f"{name}, photo from {by_b[v]:.0f}°", notes=[same_camera]
                   ).save(figs / "views" / f"{t}_{by_b[v]:03.0f}_{v[:-4]}.jpg", quality=90)
 
 
-def run_tree(t, plot, photo_dir, every, n_views, out, figs_only=False, mask_dir=None):
-    poses = {r["photo"]: r for r in csv.DictReader(open(ROOT / "work" / "photos" / plot / "photo_poses.csv"))}
+def run_tree(t, plot, photo_dir, every, n_views, out, figs_only=False, mask_dir=None, source=None, tol=TOL):
+    global TOL
+    TOL = tol                                        # set here, not in main: the worker may not share main's globals
+    poses = load_poses(plot, source)
     meta = {r["FileName"]: r for r in read_meta(photo_dir)}
     tree = load_tree(t); sites = width_sites(tree)
     missing = [m for m in ("ours", "pytlidar", "hybrid") if m not in tree["segs"]]
@@ -660,20 +675,25 @@ def main():
     ap.add_argument("--figs-only", action="store_true", help="only redraw the figures (numbers from views.csv)")
     ap.add_argument("--mask", choices=list(MASKS), default="sam",
                     help="photo tree mask: SAM 2 (evaluation/photo_sam.py), ground parallax (evaluation/photo_segment.py) or non-green")
+    ap.add_argument("--poses", choices=SOURCES, default=None, help="cameras (default: metashape if the plot has its project)")
+    ap.add_argument("--tol", type=int, default=TOL, help=f"px at scale {S}: hit distance for recall and precision")
     a = ap.parse_args()
-    folder, res = MASKS[a.mask]; pdir = ROOT / "work" / "photos" / a.plot
-    mask_dir = pdir / folder if folder else None
+    source = a.poses or default_source(a.plot)
+    mfolder, res = MASKS[a.mask]; pdir = ROOT / "work" / "photos" / a.plot
+    mask_dir = pdir / folder(mfolder, source) if mfolder else None
     if mask_dir is not None:
-        todo = [r["photo"] for r in csv.DictReader(open(pdir / "photo_poses.csv"))
-                if r["tree"] in a.trees and not (mask_dir / (r["photo"][:-4] + ".png")).exists()]
+        todo = [n for n, r in load_poses(a.plot, source).items()
+                if r["tree"] in a.trees and not (mask_dir / (n[:-4] + ".png")).exists()]
         if todo:
-            sys.exit(f"{len(todo)} photos have no mask in {mask_dir}: run evaluation/photo_segment.py, then evaluation/photo_sam.py")
+            sys.exit(f"{len(todo)} photos have no mask in {mask_dir}: run evaluation/photo_segment.py, then evaluation/photo_sam.py"
+                     + (" with --poses refined" if source == "refined" else ""))
+    res = folder(res, source) + (f"_tol{a.tol}" if a.tol != TOL else "")
     out = WORK / "photos" / a.plot / res      # a variant (ORCHARD_WORK) writes into its own folder
     out.mkdir(parents=True, exist_ok=True)
-    with ProcessPoolExecutor(min(a.jobs, len(a.trees))) as ex:
-        results = list(ex.map(run_tree, a.trees, [a.plot] * len(a.trees), [a.photo_dir] * len(a.trees),
-                              [a.every] * len(a.trees), [a.views] * len(a.trees), [out] * len(a.trees),
-                              [a.figs_only] * len(a.trees), [mask_dir] * len(a.trees)))
+    n = len(a.trees)
+    with ProcessPoolExecutor(min(a.jobs, n)) as ex:
+        results = list(ex.map(run_tree, a.trees, [a.plot] * n, [a.photo_dir] * n, [a.every] * n, [a.views] * n,
+                              [out] * n, [a.figs_only] * n, [mask_dir] * n, [source] * n, [a.tol] * n))
     if a.figs_only:
         print("figures redrawn in", out / "figs"); return
     for t, *_, missing in results:
