@@ -68,6 +68,11 @@ details, numbers and dead ends are in the lab notebooks (`docs/notes/`).
     (PyTLidar 0.61, hybrid 0.66), 0.5 U-turns per tree (12.8), no loose pieces (38 per tree).
   - The hybrid is kept as a superseded baseline in `baselines/hybrid/`. Tag `hybrid-stage-2c` marks the
     last commit where its code sat in `pipeline/`.
+- **Dec 20, fair inputs.** PyTLidar rerun on the same clean clouds as ours on all 46 trees (43 had been run on
+  clouds with the raw scan's duplicate points); the hybrid, the scorecard and its controlled cuts rebuilt on it.
+  Photo cameras now from the Metashape project the MIR3 scan was computed from (exact poses and lens).
+  - PyTLidar: cuts right 20 / 3 / 5% (was 15 / 2 / 2%), volume R² 0.65, PCC 54% (was 60%), 33.7 loose pieces.
+  - Photo F1 (median over 280 photos): ours 0.83, PyTLidar 0.84, hybrid 0.82; PyTLidar ahead in 92% of photos.
 
 ## Finished experiments (results only; scripts not kept)
 

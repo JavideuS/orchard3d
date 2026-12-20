@@ -3,7 +3,8 @@
 Status: **photos mapped to trees (Nov 26, 2026); poses refined to a few pixels against the scan (Dec 7,
 `evaluation/photo_pose.py`, all 287 photos); scan / ours / PyTLidar / hybrid compared with the photos on the
 four orbit trees (Dec 7, `evaluation/photo_compare.py`): tables and report figures in
-`work/photos/MIR3/compare/`.** **These four trees are the showcase trees of the report and
+`work/photos/MIR3/compare/`. Since Dec 20 every photo check uses the cameras of the Metashape project MIR3 was
+made from (`evaluation/photo_cameras.py`, see "Done: Metashape poses").** **These four trees are the showcase trees of the report and
 presentations** (`pipeline_paths.SHOWCASE_TREES`: MIR3_T51, T16, T56, T11; decided Dec 7). Updated Dec 7 with the
 quality-metric decisions (baseline = PyTLidar; see "Why the photos matter now"). Priority 2 from the
 Nov 25 meeting: Joao sent photos so the pipeline can be shown and
@@ -35,9 +36,8 @@ PyTLidar vs hybrid, projected on the photos. Baseline = **PyTLidar (raw cylinder
 | MIR3_T56 | 72 |
 | MIR3_T11 | 45 |
 
-- Probably the flight MIR3 was reconstructed from (a few photos of the same flight are in
-  `../Dataset/`). **Confirm with Joao**; if so, the trees in the photos are the scanned state (no pruning
-  in between) and the Metashape project already has exact camera poses.
+- **The flight MIR3 was reconstructed from** (confirmed Dec 20 from the Metashape project, see "Done: Metashape
+  poses"): the trees in the photos are the scanned state, and the photos are the scan's own source images.
 - Metadata per photo (exiftool, XMP-drone-dji): `GPSLatitude/Longitude`, `AbsoluteAltitude`
   (`AltitudeType` RtkAlt; same vertical reference as the clouds: ground offset ~675.7 m, drone ~682 m),
   `GimbalYaw/Pitch/RollDegree`, `DewarpData` = `date;fx,fy,cx_off,cy_off,k1,k2,p1,p2,k3`
@@ -103,10 +103,92 @@ Caveat for the eye check: the orange on trunks and limbs in the photos is **lich
   "pose wrong".
 - **Limit:** the photos are aligned to the scan, so any georeferencing error of the cloud itself is
   inherited (fine for comparing models, which live in the cloud frame). The models are not used in the
-  fit, so it does not favour ours, PyTLidar or the hybrid. The Metashape poses (Option A) would still be
-  the reference to quote; ask Joao, but the renders no longer wait for them.
+  fit, so it does not favour ours, PyTLidar or the hybrid. **Superseded Dec 20 by the Metashape poses**
+  (no fit; within 0.3 deg of these, see below).
 - Seen on the way (for figure 3): on T11 0113 the scan has points on the trunk and main limbs only; the
   photo shows the whole fine crown.
+
+## Done: Metashape poses (Dec 20)
+
+`../tree1feb.files/tree1feb.psx` (Metashape 2.1; `pipeline_paths.METASHAPE_PROJECTS["MIR3"]`) holds the 287 orbit
+photos, aligned with a self-calibrated lens, and a 103,951,474-point dense cloud; `Dataset/MIR3.laz` has 103,951,178
+points: **MIR3 is this cloud exported to EPSG:25830**. The cameras are therefore in the cloud's frame by construction.
+`evaluation/photo_cameras.py` reads the project (camera -> chunk -> ECEF -> UTM 30N + ellipsoidal height; lens = the
+adjusted calibration) and is now the default camera of `photo_segment.py`, `photo_sam.py`, `photo_compare.py` and
+`photo_label.py`; `--poses refined` gives the Dec 7 angles, with results in `masks_refined/`, `masks_sam_refined/`,
+`compare_refined/` (and `compare_parallax_refined/`, `compare_colour_refined/`, not rerun).
+
+- **Pose quality:** tie-point reprojection error 0.75 px RMS at full resolution (median 0.25 px, 1.5 % over 2 px;
+  1.35 M projections), i.e. ~0.4 px at the masks' 1/2 scale. Camera positions 1-4 cm from the RTK EXIF.
+- **The refined angles were close:** 0.31-0.37 deg (median per orbit) and 4-7 px (full resolution, median over the main
+  tree's points) from Metashape, and the same chamfer cost against the non-green mask (T16 1.56 vs 1.60, T51 1.86 vs
+  1.90; the refined angles were fitted to that cost). Most of the 0.3 deg is the principal point: DJI DewarpData puts
+  it at cx +7 px, Metashape's calibration at +26.7 px (~20 px = 0.3 deg), which the fit absorbed as a rotation.
+  Metashape vs EXIF: 1.1 deg (T16) to 4.7 deg (T56): **confirms the gimbal yaw drift** of the Dec 7 fit. The 7 flagged
+  photos stay low with Metashape's poses too (hit 0.44-0.55): their flag is the mask, as found then.
+- Lens convention: Metashape's tangential terms are swapped against OpenCV / DewarpData (`photo_cameras.py` stores
+  them in OpenCV order). Checked: the module reproduces Metashape's own projection formula to 1e-12 px.
+- **Masks get cleaner** (hand labels, 2010 points; paired bootstrap of the F1 difference on the same points):
+
+  | mask | recall | precision | F1 | F1 gain, paired 95 % |
+  |---|---|---|---|---|
+  | parallax, refined poses | 0.56 | 0.80 | 0.66 | |
+  | parallax, Metashape | 0.58 | 0.85 | 0.69 | +0.027 [+0.004, +0.052] |
+  | SAM, refined poses | 0.78 | 0.76 | 0.77 | |
+  | SAM, Metashape | 0.78 | 0.81 | 0.80 [0.77-0.83] | +0.025 [+0.005, +0.044] |
+
+  Better or equal on every tree; T56, the weakest, SAM 0.71 -> 0.75 (precision 0.63 -> 0.70). Likely cause: the parallax
+  warps between neighbouring photos use the poses, so a 0.3 deg error left ground residue (SAM is prompted with it).
+- **Comparison** (`compare/` vs `compare_refined/`, both rerun Dec 20 on the Dec 16 models; F1 median per photo):
+
+  | tree | scan | ours | PyTLidar | hybrid |
+  |---|---|---|---|---|
+  | T51 | 0.873 -> 0.878 | 0.823 -> 0.833 | 0.832 -> 0.840 | 0.817 -> 0.824 |
+  | T16 | 0.868 -> 0.876 | 0.819 -> 0.833 | 0.835 -> 0.848 | 0.776 -> 0.792 |
+  | T56 | 0.830 -> 0.861 | 0.772 -> 0.799 | 0.784 -> 0.809 | 0.765 -> 0.793 |
+  | T11 | 0.872 -> 0.876 | 0.808 -> 0.819 | 0.836 -> 0.841 | 0.815 -> 0.824 |
+
+  Everything up by 0.005-0.03 (poses and masks together); same order on every tree (PyTLidar > ours > hybrid, on T11
+  PyTLidar > hybrid > ours); PyTLidar beats ours in 92 % of the photos (median +0.012 F1; refined 94 %, +0.013).
+  Branch-width errors unchanged (within 0.1 mm).
+- **Baseline on clean clouds (Dec 20, final).** `work/hybrid/` dated from Dec 14 (trunk from before the Dec 16
+  defaults), and PyTLidar for T11 was a run on the duplicated cloud. PyTLidar now runs on the clean clouds for all
+  46 trees, and the hybrids are rebuilt on it (old runs deleted; their scores in `work/pytlidar_clean_2026-12-16/scores_46_trees.csv`). `compare/`, final:
+
+  | tree | scan | ours | PyTLidar | hybrid |
+  |---|---|---|---|---|
+  | T51 | 0.878 | 0.833 | **0.840** | 0.823 |
+  | T16 | 0.876 | 0.833 | **0.848** | 0.826 |
+  | T56 | 0.861 | 0.799 | **0.809** | 0.791 |
+  | T11 | 0.876 | 0.819 | **0.845** | 0.827 |
+
+  Over the 280 scored photos the medians are: ours 0.826, PyTLidar 0.840, hybrid 0.822. Recall is 0.77 / 0.78 / 0.74 and
+  precision is 0.90 / 0.92 / 0.92. PyTLidar beats ours in 92.5% of the photos, with a median lead of +0.012. Ours beats
+  the hybrid in 77% of the photos. The hybrid has the highest precision and the lowest recall. By design, it drops
+  PyTLidar's loose pieces and uses the smoothed crown rather than the raw cylinders. Ours has had centred axes since
+  Dec 16, which was the reason the hybrid was made, so on the photos the hybrid only loses wood. The rebuild mainly
+  helped T16 (0.792 -> 0.826). On a scratch rebuild with the old baseline, T51 / T56 / T11 moved by 0.001-0.003.
+
+  Widths at the same sites (>= 3 views, ours and PyTLidar both present), model / photo diameter:
+
+  | model | 0-2 cm | 2-5 cm | 5-10 cm |
+  |---|---|---|---|
+  | ours | 1.11 | 0.92 | 0.59 |
+  | PyTLidar | 1.14 | 0.84 | 0.51 |
+  | hybrid | 1.06 | 0.81 | 0.46 |
+
+  There are 5685 / 4408 / 170 sites. This site set is not the same as the Dec 15 one, which used only PyTLidar's edges.
+- **Tolerance** (`--tol`, px at 1/2 scale; deleted Dec 20, the numbers are below): with the poses at ~0.4 px, TOL now
+  stands for the mask edge (and the 1 cm scan discs). 3 -> 2 -> 1 px (1 cm -> 6 mm -> 3 mm) lowers every F1 by
+  ~0.03-0.05 per px, the scan as much as the models (T51 scan 0.878 / 0.847 / 0.806), and changes no ranking;
+  PyTLidar's per-photo lead over ours grows slightly (+0.012 / +0.016 / +0.018). TOL stays 3 (comparable with the
+  report); quote the tighter values as a sensitivity check.
+- **Full resolution not done:** the masks (parallax, SAM, hand labels) are at 1/2 scale; full resolution means
+  rerunning both at ~4x the cost (~2.5 h + ~2 h). Not worth it now: the tolerance test shows the scores are limited
+  by the mask's edges, not by pixel size, and the mask (F1 0.80 against hand labels) is the weak part.
+- **What this changes in the write-up:** the photos are the images the scan was reconstructed from, not an independent
+  sensor. Silhouette agreement still tests what the reconstruction and the models lost (the photos show twigs the
+  dense matching never produced), but say "against the source images", not "independent ground truth".
 
 ## Done: comparison with the photos (Dec 7)
 
@@ -327,7 +409,8 @@ current trunks too. F1, median per photo:
 | PyTLidar | 0.834 / 0.823 / 0.764 / 0.830 | 223 / 342 / 261 / 134 l |
 
 - Radii are fine (agrees with the Dec 8 allometry result); the axes are not: median 3-4 cm from PyTLidar's on
-  limbs > 4 cm, about one limb radius. Photos are independent of the scan, so this is not "fitting the noise".
+  limbs > 4 cm, about one limb radius. The photos are not used to build either model, so this is not "fitting the noise" (they are the scan's source images,
+  Dec 20, but the models see only the cloud).
 - **Where it comes from** (limbs 4-8 cm, median distance to PyTLidar's axis): slice centroids 1.5-2.0 cm, after the
   3 Laplacian passes of `02_skeleton.smooth_positions` 2.2-3.1, final 2.6-3.7. The smoothing cuts corners at
   bends and forks; one-sided centroids (the Dec 7 explanation) are only part of it.
@@ -547,6 +630,9 @@ fragments worse; a check on the model itself (hanging, implausible bridges, inve
 
 ### PyTLidar vs ours, same 46 trees (Dec 16)
 
+(PyTLidar here is the stored run on clouds with duplicate points; on the clean clouds, Dec 20: scorecard in
+`work/metrics/scorecard/scorecard.md`, photos in "Baseline on clean clouds" above.)
+
 Photos (4 showcase trees, median over views): F1 ours 0.813, PyTLidar 0.827, hybrid 0.795, scan 0.864 (ceiling).
 Same recall (0.75 vs 0.76); the gap is precision (0.89 vs 0.91): ours draws wood where the photo has none, the
 likely place being the joins across scan gaps, which PyTLidar does not make (38 loose pieces per tree, 22% of the
@@ -557,6 +643,8 @@ ours 1.00-1.18, PyTLidar 1.10-1.20; absolute error 6.5-7.4 vs 4.3-5.5 mm.
 ## Next steps
 
 ### 1. Exact camera poses
+
+**Done Dec 20 (Option A): see "Done: Metashape poses".**
 
 Option A (preferred): ask Joao for the Metashape camera export of this flight (cameras XML, or
 omega/phi/kappa + positions, plus the calibrated lens). If MIR3 was built from these photos, these are

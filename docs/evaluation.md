@@ -56,22 +56,23 @@ Four MIR3 trees (T51, T16, T56, T11, the showcase trees) were flown in low RTK o
 The photos are the only check independent of the scan. They found the 3-4 cm axis offset that the scan
 measures could not see (`docs/history.md`).
 
-## Results (Dec 16 defaults, all 286 trees rerun)
+## Results (Dec 16 defaults, all 286 trees rerun; baseline on clean clouds Dec 20)
 
-46 trees with PyTLidar models; photos on the four showcase trees.
+46 trees with PyTLidar models, all methods on the same clean clouds; photos on the four showcase trees.
 
 | | ours | PyTLidar | hybrid |
 |---|---|---|---|
-| cuts put back on the right limb, 0.2 / 0.5 / 1.0 m gap | **75 / 54 / 20%** | 15 / 2 / 2% | - |
-| volume ~ TCSA, R² | **0.73** | 0.61 | 0.66 |
-| U-turns / loose pieces per tree | **0.5 / 0** | 12.8 / 38.2 | 8.4 / 0 |
-| invented wood share | 0.24 | **0.23** | 0.25 |
-| scan within 0.12 m, joined well | **93%** | 73% | 89% |
-| PCC (2 cm) | **70%** | 60% | 63% |
-| photo F1, all 287 photos | 0.81 | **0.82** | |
+| cuts put back on the right limb, 0.2 / 0.5 / 1.0 m gap | **75 / 54 / 20%** | 20 / 3 / 5% | - |
+| volume ~ TCSA, R² | **0.73** | 0.65 | 0.66 |
+| U-turns / loose pieces per tree | **0.5 / 0** | 10.0 / 33.7 | 6.2 / 0 |
+| invented wood share | 0.24 | **0.21** | 0.24 |
+| scan within 0.12 m, joined well | **93%** | 66% | 90% |
+| PCC (2 cm) | **70%** | 54% | 63% |
+| photo F1, median over the 280 scored photos | 0.83 | **0.84** | 0.82 |
 
 Source: `work/metrics/scorecard/scorecard.md` (`scorecard.py report`) and
-`docs/notes/photo_analysis.md`. The PyTLidar models date from Dec 7 and the hybrid outputs from Dec 14.
+`docs/notes/photo_analysis.md`. Since Dec 20 PyTLidar runs on the clean clouds (before: clouds with the raw scan's duplicate points; those runs were
+deleted Dec 20; their scores are in `work/pytlidar_clean_2026-12-16/scores_46_trees.csv`), the hybrid is rebuilt on it, and the photo cameras come from the Metashape project.
 
 ## Not checked yet
 

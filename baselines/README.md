@@ -4,7 +4,8 @@ Other tree models, run on the same clean clouds and judged with the same evaluat
 
 ## treeqsm/: TreeQSM and PyTLidar (the baseline)
 
-PyTLidar is the Python port of TreeQSM (Raumonen et al.) and the baseline of the report since Dec 7, 2026.
+PyTLidar is the Python port of TreeQSM (Raumonen et al.) and the baseline of the report since Dec 7, 2026. Since Dec 20 it runs on
+the same clean clouds as our pipeline (`export_clouds.py` writes them from each tree's `01_clean.ply`).
 MATLAB TreeQSM (GPLv3, not included) was run first on 6 trees and dropped on Dec 7; its runner
 (`run_treeqsm.m`) is in the git history (tag `hybrid-stage-2c`). PyTLidar writes the same files, so the scripts here read both.
 

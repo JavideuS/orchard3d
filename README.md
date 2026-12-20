@@ -44,20 +44,20 @@ pipeline/run_plot.sh MIR3                             # one plot, end to end
 
 The scripts use `python` from the active environment; set `PY=/path/to/python` to override.
 
-## Results (Dec 16, 2026; all 286 trees)
+## Results (Dec 20, 2026; all 286 trees)
 
 Verdicts: 117 usable, 41 borderline, 82 young (whole but small), 46 rejected (too many scan gaps).
 Our model against the baseline (PyTLidar, the Python port of TreeQSM) on the 46 trees that have both
-models. The photo F1 is over the 287 drone photos of four trees:
+models, all built from the same clean clouds. The photo F1 is the median over the 280 scored drone photos of four trees:
 
 | | ours | PyTLidar | hybrid |
 |---|---|---|---|
-| cut limbs put back on the right limb, 0.2 / 0.5 / 1.0 m gap | **75 / 54 / 20%** | 15 / 2 / 2% | - |
-| wood volume ~ trunk cross-section, R² | **0.73** | 0.61 | 0.66 |
-| U-turns / loose pieces per tree | **0.5 / 0** | 12.8 / 38.2 | 8.4 / 0 |
-| scan within 0.12 m of the model, joined to the tree | **93%** | 73% | 89% |
-| point fit (PCC, 2 cm) | **70%** | 60% | 63% |
-| photo silhouette F1 | 0.81 | **0.82** | |
+| cut limbs put back on the right limb, 0.2 / 0.5 / 1.0 m gap | **75 / 54 / 20%** | 20 / 3 / 5% | - |
+| wood volume ~ trunk cross-section, R² | **0.73** | 0.65 | 0.66 |
+| U-turns / loose pieces per tree | **0.5 / 0** | 10.0 / 33.7 | 6.2 / 0 |
+| scan within 0.12 m of the model, joined to the tree | **93%** | 66% | 90% |
+| point fit (PCC, 2 cm) | **70%** | 54% | 63% |
+| photo silhouette F1 | 0.83 | **0.84** | 0.82 |
 
 What the measures mean and where they favour us: `docs/evaluation.md`.
 
