@@ -2,7 +2,8 @@
 voxel-size comparison on Tree_002 and the process overview (one picture per stage, following
 one MIR1 tree; panels kept in <figures_dir>/overview/).
 
-    python figures/report_figures.py <figures_dir> [--only extraction|voxels|overview] [--tree MIR1_T08]
+    python figures/report_figures.py <figures_dir> [--only extraction|voxels|overview|metrics|order|trunk|validation]
+                                     [--tree MIR1_T08]
 
 Reads work/MIR1/ (stage-0 outputs), the raw MIR1 scan and work/given/trees/Tree_002/.
 The voxel comparison runs 02_skeleton.py on copies in a temporary folder; the
@@ -205,11 +206,13 @@ def voxel_figure(out_dir, tree="Tree_002", sizes_mm=(10, 20, 40, 80)):
         par = np.array([n["parent"] for n in sk["nodes"]])
         u, v, _ = project(xyz, 0, 0)
         ax = axes[1, k]
+        uc, vc, _ = project(pts, 0, 0)
+        ax.scatter(uc, vc, s=0.4, c="0.82", lw=0, rasterized=True, zorder=0)
         for c, p in enumerate(par):
             if p >= 0:
                 ax.plot([u[p], u[c]], [v[p], v[c]], color="#5a3a1a", lw=0.6)
         ax.set_aspect("equal")
-        ax.set_title(f"skeleton: {st['nodes']:,} nodes, {st['seconds']:g} s", fontsize=10)
+        ax.set_title(f"raw skeleton: {st['nodes']:,} nodes", fontsize=10)
         for a in (axes[0, k], ax):
             a.set_xticks([]); a.set_yticks([])
             for s in a.spines.values():
@@ -229,12 +232,23 @@ LOD_VIEW = [("full", "04_tree.glb", "simulator\n(the tree you cut)", 3),   # (na
             ("LOD1", "04_tree_lod1.glb", "scenery\n10\u201330 m", 20),
             ("LOD2", "04_tree_lod2.glb", "scenery\n> 30 m", 40)]
 TREE_AZIM_DEG, TREE_ELEV_DEG = -60, 15   # single-tree panels (render_glb.py uses the same)
-VERDICT_EXAMPLES = {"usable": "MIR1_T08", "borderline": "MIR2_T032", "young": "MIR1_T05", "reject": "MIR1_T02"}
+VERDICT_EXAMPLES = {"usable": "MIR1_T08", "borderline": "MIR2_T070", "young": "MIR1_T05", "reject": "MIR1_T02"}
 
 
 def tree_dir(tree):
     from pipeline_paths import tree_dir as _td   # given trees live in work/given/
     return _td(tree)
+
+
+def stage7_labels(q, sk, td):
+    """Order labels as 06_qsm.py wrote them: the crotch comes from its crotch rule, not from the skeleton fork."""
+    g = json.loads((td / "06_qsm_graph.json").read_text())
+    sk["crotch_source"] = g["crotch_source"]
+    order, qbranch, starts, info = q.label(sk, crotch_m=g["crotch_height_m"])
+    if len(info["scaffolds"]) != g["n_scaffolds"]:
+        raise SystemExit(f"{td.name}: the labels differ from 06_qsm_graph.json; rerun pipeline/06_qsm.py")
+    info["crotch_rule"] = g.get("crotch_rule", {})
+    return order, qbranch, starts, info
 
 
 def draw_box(img, cam, xyz, colour=(0.85, 0.1, 0.1), pad_px=12, width=5):
@@ -487,7 +501,7 @@ def metrics_figure(out_dir, tree="MIR1_T08"):
     td = tree_dir(tree)
     sk = json.loads((td / "02_skeleton.json").read_text())
     m = json.loads((td / "06_qsm_tree.json").read_text())["metrics"]
-    order, _, _, info = q.label(sk)
+    order, _, _, info = stage7_labels(q, sk, td)
     nodes = sk["nodes"]
     xyz = np.array([n["xyz"] for n in nodes]); rad = np.array([n["radius"] for n in nodes])
     par = np.array([n["parent"] for n in nodes])
@@ -537,7 +551,9 @@ def metrics_figure(out_dir, tree="MIR1_T08"):
          f"crown depth\n{m['crown_depth_m']:.2f} m", SRC_CLOUD, at=0.6)
     _dim(ax, (s_cr.min(), H + 0.15), (s_cr.max(), H + 0.15),
          f"crown diameter, max: {m['crown_diameter_max_m']:.2f} m", SRC_CLOUD, off=(0, 0.17))
-    _label(ax, (x_right - 0.6, crotch), f"crotch height {crotch:.2f} m\n(first major fork)", SRC_SKEL,
+    _label(ax, (x_right - 0.6, crotch), f"crotch height {crotch:.2f} m\n" + ("(the trunk starts widening)" if info["crotch_source"] == "rule_widening"
+                                                      else "(skeleton fork minus its bias)"),
+           SRC_CLOUD if info["crotch_source"] == "rule_widening" else SRC_SKEL,
            (x_right - 0.55, 0.3))
     tr = np.where(order == 0)[0]
     s_t = float(np.interp(q.TCSA_HEIGHT_M, xyz[tr, 2], s_of(xyz[tr])))
@@ -549,7 +565,7 @@ def metrics_figure(out_dir, tree="MIR1_T08"):
     zoom = ((min(s_of(z) for z in zs) - 0.6, max(s_of(z) for z in zs) + 0.6), (crotch - 0.3, zone_top + 0.5))
     ax.add_patch(plt.Rectangle((zoom[0][0], zoom[1][0]), zoom[0][1] - zoom[0][0], zoom[1][1] - zoom[1][0],
                                fill=False, ec="0.2", lw=1, ls="-"))
-    ax.text(zoom[0][1] + 0.03, zoom[1][1], "enlarged\nin (c)", fontsize=9, va="top", color="0.2")
+    ax.text(zoom[0][1] + 0.05, zoom[1][0] + 0.28, "enlarged\nin (c)", fontsize=9, va="top", color="0.2")
     ax.set_aspect("equal"); ax.set_xlim(x_left - 0.15, x_right + 0.15); ax.set_ylim(-0.1, H + 0.5)
     ax.set_xticks([]); ax.set_ylabel("height above ground (m)")
     _clean(ax, keep=("left",))
@@ -562,7 +578,7 @@ def metrics_figure(out_dir, tree="MIR1_T08"):
     bx.add_patch(Polygon(xy[hull.vertices], closed=True, fc="#e8f0fb", ec="#2a78d6", lw=1.2))
     bx.scatter(xy[::8, 0], xy[::8, 1], s=0.3, c="0.65", lw=0, rasterized=True)
     cc = cxy - xyz[0, :2]
-    for e, key, name, at in ((e_max, "crown_diameter_max_m", "longest width", 0.86),
+    for e, key, name, at in ((e_max, "crown_diameter_max_m", "longest width", 0.1),
                              (e_perp, "crown_diameter_perp_m", "width at 90°", 0.84)):
         proj = (xy - cc) @ e
         _dim(bx, cc + e * proj.min(), cc + e * proj.max(), f"{name} {m[key]:.2f} m", SRC_CLOUD, at=at, fs=9)
@@ -579,7 +595,8 @@ def metrics_figure(out_dir, tree="MIR1_T08"):
             bx.plot([b0[0], b0[0]], [b0[1], b0[1] + 0.75], color="0.25", ls=":", lw=1.2)
             a_xy = np.degrees(np.arctan2(h[1], h[0]))
             bx.add_patch(Arc(b0, 0.7, 0.7, theta1=min(a_xy, 90), theta2=max(a_xy, 90), color="0.1", lw=1.2))
-            bx.text(b0[0] + 0.42, b0[1] + 0.45, "clockwise\nfrom north", fontsize=8, color="0.2")
+            bx.text(b0[0] - 0.06, b0[1] + 0.72, "azimuth: clockwise\nfrom north", fontsize=8, color="0.2", ha="right", va="top",
+                    bbox=dict(boxstyle="round,pad=0.1", fc="#e8f0fb", ec="none", alpha=0.85))
         bx.text(*(b0 + h * 1.12), f"scaffold {k + 1}: {azis[k]}°", fontsize=9, ha="center", va="center",
                 bbox=dict(boxstyle="round,pad=0.2", fc=SRC_SKEL, ec="0.4", lw=0.8))
     lo, hi = vtx.min(axis=0), vtx.max(axis=0)
@@ -594,7 +611,7 @@ def metrics_figure(out_dir, tree="MIR1_T08"):
     draw_tree(zx, 170, 2, window=zoom)
     zx.axhspan(crotch, zone_top, color="#eda100", alpha=0.22, lw=0)
     zx.axhline(crotch, color="0.3", ls="--", lw=0.9)
-    zx.text(zoom[0][0] + 0.03, (crotch + zone_top) / 2, "crotch zone\n(1 trunk Ø)", fontsize=9, va="center",
+    zx.text(zoom[0][0] + 0.03, (crotch + zone_top) / 2, "crotch zone", fontsize=9, va="center",
             color="#8a5d00")
     L = q.ANGLE_PATH_M
     tips = sorted(range(len(scaf)), key=lambda k: s_of(xyz[scaf[k][0]] + scaf[k][2] * L))
@@ -648,7 +665,7 @@ def metrics_figure(out_dir, tree="MIR1_T08"):
 
     handles = [plt.Line2D([], [], color=c, lw=5) for c in ORDER_COLOURS[:5]] + \
               [plt.Rectangle((0, 0), 1, 1, fc=c, ec="0.4") for c in (SRC_CLOUD, SRC_SKEL)]
-    fig.legend(handles, ["trunk", "order 1 (scaffolds)", "order 2", "order 3", "order 4+",
+    fig.legend(handles, ["trunk", "order 1", "order 2", "order 3", "order 4+",
                          "measured on the point cloud", "measured on the skeleton"],
                loc="upper center", ncol=4, frameon=False, fontsize=11, bbox_to_anchor=(0.5, 0.075))
     for ext in ("png", "jpg"):
@@ -659,12 +676,16 @@ def metrics_figure(out_dir, tree="MIR1_T08"):
 
 
 def order_rule_figure(out_dir, tree="MIR1_T08"):
-    """The branch-order rule of stage 7 in four steps, on one tree (side view, as in the metrics figure)."""
+    """The rules of stage 7 in four steps on one tree, over its scan: (1) the crotch from the width of the cloud's
+    slices, (2) the crotch zone and the trunk, (3) the scaffolds = primary limbs, (4) the order above the zone."""
     import textwrap
+    import open3d as o3d
     q = load_module("qsm", ROOT / "pipeline" / "06_qsm.py")
+    import crotch_rule as cr
     td = tree_dir(tree)
     sk = json.loads((td / "02_skeleton.json").read_text())
-    order, qbranch, starts, info = q.label(sk)
+    order, qbranch, starts, info = stage7_labels(q, sk, td)
+    cloud = np.asarray(o3d.io.read_point_cloud(str(td / "01_clean.ply")).points)
     nodes = sk["nodes"]
     xyz = np.array([n["xyz"] for n in nodes]); rad = np.array([n["radius"] for n in nodes])
     par = np.array([n["parent"] for n in nodes])
@@ -675,166 +696,186 @@ def order_rule_figure(out_dir, tree="MIR1_T08"):
     wood = lambda c: sub[c] + np.linalg.norm(xyz[c] - xyz[par[c]])     # wood from the fork through child c
     fork = q.major_fork(xyz, par, kids, sub, root)
     crotch, zone = info["crotch_height_m"], info["crotch_zone_top_m"]
+    d_fork = 2 * rad[fork]
+    primary_top = xyz[fork, 2] + q.SCAFFOLD_PRIMARY_DIAMETERS * d_fork
     above = xyz[:, 2] > crotch
     cxy = xyz[above, :2].mean(axis=0)
     _, vec = np.linalg.eigh(np.cov((xyz[above, :2] - cxy).T))
     e_max, e_perp = vec[:, 1], vec[:, 0]
     S = lambda p: (np.asarray(p)[..., :2] - cxy) @ e_max
     depth_order = np.argsort(-(xyz[:, :2] - cxy) @ e_perp)
+    scaf = info["scaffolds"]
+    limb_cols = ["#9467bd", "#17becf", "#bcbd22", "#e377c2", "#8c8c3c"]
 
-    def edges(ax, colour_of, lw_of):
+    def subtree(c):
+        st, stack = set(), [c]
+        while stack:
+            n = stack.pop(); st.add(n); stack.extend(kids[n])
+        return st
+
+    def edges(ax, colour_of, lw_of, zorder=2):
         for c in depth_order:
             p = par[c]
             if p >= 0:
                 col = colour_of(c)
                 if col is not None:
-                    ax.plot(S(xyz[[p, c]]), xyz[[p, c], 2], color=col, lw=lw_of(c), solid_capstyle="round")
+                    ax.plot(S(xyz[[p, c]]), xyz[[p, c], 2], color=col, lw=lw_of(c), solid_capstyle="round", zorder=zorder)
 
-    grey = lambda c: "0.82"
+    def scan(ax, w, step=1):
+        sp = S(cloud); m = (sp > w[0][0]) & (sp < w[0][1]) & (cloud[:, 2] > w[1][0]) & (cloud[:, 2] < w[1][1])
+        ax.scatter(sp[m][::step], cloud[m, 2][::step], s=0.5, c="0.78", lw=0, rasterized=True, zorder=0)
+
+    pale = lambda c: "#b9a794"                                          # the rest of the skeleton, over the grey scan
     lw = lambda k: (lambda c: max(0.6, rad[c] * k))
-
-    # main path from the base up to the crotch, and the side branches met on the way
-    path, cur = [root], root
+    box = lambda fc: dict(boxstyle="round,pad=0.25", fc=fc, ec="0.4", lw=0.8)
+    path, cur = [root], root                                            # main path from the base to the major fork
     while cur != fork:
         cur = max(kids[cur], key=lambda c: sub[c]); path.append(cur)
     on_path = set(path)
-    side = [(n, c) for n in path[:-1] for c in kids[n] if c not in on_path]
-    sc_nodes = {s["node"] for s in info["scaffolds"]}
-    limbs = [c for c in np.where(xyz[:, 2] > zone)[0] if par[c] >= 0 and xyz[par[c], 2] <= zone and order[par[c]] <= 1]
-    zw = [S(xyz[fork]) - 0.75, S(xyz[fork]) + 0.75]
-    win = (zw, (max(0, crotch - 0.55), zone + 0.6))
+    win = ((S(xyz[fork]) - 0.75, S(xyz[fork]) + 0.75), (max(0, crotch - 0.55), zone + 0.6))
 
     fig, axs = plt.subplots(2, 2, figsize=(11, 12.5))
-    fig.subplots_adjust(hspace=0.3, wspace=0.08, left=0.02, right=0.98, top=0.96, bottom=0.12)
+    fig.subplots_adjust(hspace=0.36, wspace=0.08, left=0.02, right=0.98, top=0.96, bottom=0.12)
     axs = axs.ravel()
-    box = lambda fc: dict(boxstyle="round,pad=0.25", fc=fc, ec="0.4", lw=0.8)
 
-    # 1: the crotch = first major fork on the main path
+    # 1: the crotch, from the width of the cloud's slices
     ax = axs[0]
-    edges(ax, grey, lw(160))
-    edges(ax, lambda c: "0.15" if c in on_path and par[c] in on_path else None, lw(160))
-    for n, c in side:
-        sh = wood(c) / total
-        ax.annotate(f"{sh:.0%}", (S(xyz[c]), xyz[c, 2]), (S(xyz[c]) - 0.35, xyz[c, 2] - 0.05), fontsize=9,
-                    ha="center", bbox=box("white"), arrowprops=dict(arrowstyle="-", lw=0.8, color="0.3"))
-    big = sorted([c for c in kids[fork] if wood(c) >= q.MIN_SCAFFOLD_SHARE * total], key=lambda c: S(xyz[c]))
-    share_cols = ["#9467bd", "#17becf", "#bcbd22"]
-    for k, c in enumerate(big):
-        st, stack = set(), [c]
-        while stack:
-            n = stack.pop(); st.add(n); stack.extend(kids[n])
-        edges(ax, lambda e, st=st, k=k: share_cols[k] if e in st else None, lw(160))
-        ax.plot(S(xyz[[fork, c]]), xyz[[fork, c], 2], color=share_cols[k], lw=max(1, rad[c] * 160))
-        left = k == 0
-        ax.text(win[0][0] + 0.05 if left else win[0][1] - 0.05, win[1][1] - 0.08,
-                f"{wood(c) / total:.0%} of the\nbranch length", fontsize=11, fontweight="bold",
-                ha="left" if left else "right", va="top", color=share_cols[k], bbox=box("white"))
-    ax.plot(S(xyz[fork]), xyz[fork, 2], "o", ms=11, mfc="none", mec="#d1495b", mew=2.5)
-    ax.axhline(crotch, color="0.3", ls="--", lw=0.9)
-    ax.text(win[0][0] + 0.03, crotch + 0.02, f"crotch height {crotch:.2f} m", fontsize=9, va="bottom")
-    t1 = (f"Follow the main path (black) up from the base. At each fork, look at the share of the tree's "
-          f"branch length that each child carries. The crotch is the first fork where at least two children "
-          f"carry ≥ {q.MIN_SCAFFOLD_SHARE:.0%} each (circle); here the purple and the cyan wood."
-          + (" Small side shoots below it do not count." if side else ""))
+    res, _, log = cr.cloud_crotch(cloud, xyz[root][:2])
+    prof = next((l for l in log if "widths" in l), None)
+    scan(ax, win)
+    edges(ax, pale, lw(60))
+    edges(ax, lambda c: "0.15" if c in on_path else None, lw(60), zorder=3)
+    ax.axhline(crotch, color="0.15", ls="--", lw=1.1)
+    ax.text(win[0][0] + 0.03, crotch + 0.015, f"crotch {crotch:.2f} m", fontsize=10, fontweight="bold", va="bottom")
+    ax.plot(S(xyz[fork]), xyz[fork, 2], "o", ms=11, mfc="none", mec="#d1495b", mew=2.5, zorder=4)
+    ax.annotate(f"skeleton's first major fork\n{xyz[fork, 2]:.2f} m", (S(xyz[fork]), xyz[fork, 2]),
+                (win[0][0] + 0.32, xyz[fork, 2] + 0.2), fontsize=9, ha="center", va="center", bbox=box("white"),
+                arrowprops=dict(arrowstyle="-", lw=0.8, color="#d1495b", shrinkB=7))
+    if prof:
+        zw = np.array([(z + cr.CROTCH_SLICE_M, w) for z, w in prof["widths"]])     # a window is two slices high
+        ix = ax.inset_axes([0.63, 0.0, 0.37, 1.0])
+        ix.set_facecolor("white"); ix.set_zorder(5)
+        k = (zw[:, 0] >= win[1][0]) & (zw[:, 0] <= win[1][1])
+        wide = zw[:, 1] >= prof["widen_limit_m"]
+        ix.barh(zw[k, 0], 100 * zw[k, 1], height=0.04, color=np.where(wide[k], "#eda100", "#9db7d5"))
+        ix.axvline(100 * prof["widen_limit_m"], color="0.2", ls=":", lw=1.4)
+        ix.axhline(crotch, color="0.15", ls="--", lw=1.1)
+        ix.set_ylim(*win[1]); ix.set_xlim(0, 100 * max(zw[k, 1].max(), prof["widen_limit_m"]) * 1.1)
+        ix.set_yticks([]); ix.tick_params(labelsize=8, direction="in", pad=-13); ix.set_title("")
+        ix.text(100 * prof["widen_limit_m"], win[1][1] - 0.02, f" {cr.WIDEN_FACTOR:g} × trunk\n width", fontsize=8.5, va="top")
+        ix.text(0.97, 0.06, "width of the\ncloud slice (cm)", transform=ix.transAxes, fontsize=8.5, ha="right", va="bottom")
+        for sp in ix.spines.values():
+            sp.set_color("0.6")
+    t1 = (f"The cloud is cut into {100 * cr.CROTCH_SLICE_M:.0f} cm slices and the trunk is followed up from the base. The crotch is "
+          f"where the slices become {cr.WIDEN_FACTOR:g} times as wide as the trunk and stay so (orange bars). The skeleton "
+          f"fork (circle) is the check: if the widening lies more than {cr.CROTCH_RULE_PARAMS['FALSE_SPLIT_M']:.2f} m below it, "
+          f"the crotch is the fork minus {cr.CROTCH_RULE_PARAMS['FORK_BIAS_M']:.1f} m.")
 
     # 2: the crotch zone, and the trunk inside it
     ax = axs[1]
-    edges(ax, grey, lw(160))
-    edges(ax, lambda c: ORDER_COLOURS[0] if order[c] == 0 else None, lw(160))
-    ax.axhspan(crotch, zone, color="#eda100", alpha=0.25, lw=0)
-    ax.axhline(crotch, color="0.3", ls="--", lw=0.9)
+    scan(ax, win)
+    edges(ax, pale, lw(60))
+    edges(ax, lambda c: ORDER_COLOURS[0] if order[c] == 0 else None, lw(160), zorder=3)
+    ax.axhspan(crotch, zone, color="#eda100", alpha=0.25, lw=0, zorder=1)
+    ax.axhline(crotch, color="0.15", ls="--", lw=1.1)
     xr = win[0][1] - 0.08
-    ax.annotate("", (xr, zone), (xr, crotch), arrowprops=dict(arrowstyle="<|-|>", lw=1.2, color="0.15"))
-    ax.text(xr - 0.05, (crotch + zone) / 2, f"1 trunk diameter\n({2 * info['trunk_radius_at_top_m'] * 100:.0f} cm)",
-            fontsize=9, ha="right", va="center", bbox=box("white"))
-    t2 = ("The crotch zone reaches one trunk diameter above the crotch height. Inside it the trunk "
-          "(brown) continues along the most vertical of its thick children; the whole zone is the crotch region.")
+    from_fork = zone > crotch + 2 * info["trunk_radius_at_top_m"] * q.CROTCH_ZONE_DIAMETERS + 1e-3
+    z_from = xyz[fork, 2] if from_fork else crotch
+    ax.plot(S(xyz[fork]), xyz[fork, 2], "o", ms=11, mfc="none", mec="#d1495b", mew=2.5, zorder=4)
+    if from_fork:
+        ax.plot([S(xyz[fork]) + 0.04, xr], [z_from, z_from], color="#d1495b", lw=0.8, ls=":")
+    ax.annotate("", (xr, zone), (xr, z_from), arrowprops=dict(arrowstyle="<|-|>", lw=1.2, color="0.15"))
+    ax.text(xr - 0.05, zone + 0.07, f"1 trunk diameter ({100 * (zone - z_from):.0f} cm)\nabove the "
+            + ("skeleton fork" if from_fork else "crotch"), fontsize=9, ha="right", va="center", bbox=box("white"))
+    ax.text(win[0][0] + 0.03, crotch - 0.02, "trunk ends at the crotch", fontsize=9, va="top")
+    t2 = ("The trunk (brown) follows the most vertical of the thick children and ends at the node nearest to the crotch. The "
+          "crotch zone (band) reaches one trunk diameter above the crotch, or above the skeleton fork if that is higher. The "
+          "wood inside the zone above the trunk already belongs to the limbs (order 1).")
 
-    # 3: scaffolds = limbs that leave the zone with >= 10% of the branch length
+    # 3: scaffolds = primary limbs off the main path
     ax = axs[2]
-    edges(ax, grey, lw(160))
-    edges(ax, lambda c: ORDER_COLOURS[0] if order[c] == 0 else None, lw(160))
-    ax.axhspan(crotch, zone, color="#eda100", alpha=0.25, lw=0)
-    scaf_ids = {s["node"]: k + 1 for k, s in enumerate(info["scaffolds"])}
-    small = [c for c in limbs if c not in sc_nodes]
-    limbs = [c for c in limbs if c in sc_nodes or wood(c) / total >= 0.01]
-    edges(ax, lambda c: ORDER_COLOURS[1] if order[c] == 1 and xyz[c, 2] <= zone and xyz[par[c], 2] <= zone else None,
-          lambda c: max(1.2, rad[c] * 160))
-    slots = {c: i for i, c in enumerate(sorted(limbs, key=lambda c: S(xyz[c])))}
-    for c in limbs:
-        sh = wood(c) / total
-        is_s = c in sc_nodes
-        # draw the limb's first 40 cm
-        n, run = c, 0.0
-        while run < 0.4:
-            ax.plot(S(xyz[[par[n], n]]), xyz[[par[n], n], 2], color=ORDER_COLOURS[1],
-                    lw=max(1.2, rad[n] * 160) if is_s else 1.3, solid_capstyle="round")
-            run += np.linalg.norm(xyz[n] - xyz[par[n]])
-            if not kids[n]:
-                break
-            n = max(kids[n], key=lambda k: sub[k])
-        lab = f"scaffold {scaf_ids[c]}\n{sh:.0%}" if is_s else f"{sh:.0%}\nshoot"
-        x_lab = win[0][0] + (win[0][1] - win[0][0]) * (0.15 + 0.7 * slots[c] / max(len(limbs) - 1, 1))
-        ax.annotate(lab, (S(xyz[c]), xyz[c, 2]), (x_lab, win[1][1] - 0.15),
-                    fontsize=9 if is_s else 8, ha="center", fontweight="bold" if is_s else "normal",
-                    bbox=box(SRC_SKEL if is_s else "white"), arrowprops=dict(arrowstyle="-", lw=0.8, color="0.3"))
-    ax.axhline(zone, color="#8a5d00", ls="-", lw=1.0)
-    t3 = (f"Every limb that leaves the zone (crosses its top) is order 1, drawn here up to 40 cm beyond it; "
-          f"so are the branches inside the zone. Limbs that carry ≥ {q.MIN_SCAFFOLD_SHARE:.0%} of the branch "
-          f"length are the scaffolds; smaller ones are order-1 shoots"
-          + ((" (here one, under 1%, not labelled)." if len(small) == 1 else f" (here {len(small)}, each under 1%, not labelled).") if small and all(wood(c) / total < 0.01 for c in small)
-             else "."))
+    scan(ax, win)
+    edges(ax, pale, lw(60))
+    edges(ax, lambda c: "0.15" if c in on_path else None, lw(160), zorder=3)
+    n_s = len(scaf)
+    order_x = sorted(range(n_s), key=lambda k: S(xyz[list(subtree(scaf[k]["node"]))]).mean())
+    for rank, k in enumerate(order_x):
+        c = scaf[k]["node"]; st = subtree(c)
+        edges(ax, lambda e, st=st, k=k: limb_cols[k % 5] if e in st else None, lw(110), zorder=2)
+        x_lab = win[0][0] + (win[0][1] - win[0][0]) * (0.2 + 0.6 * rank / max(n_s - 1, 1))
+        ax.text(x_lab, win[1][1] - 0.06, f"scaffold {k + 1}\n{scaf[k]['share']:.0%} of the wood", fontsize=10, fontweight="bold",
+                ha="center", va="top", color=limb_cols[k % 5], bbox=box("white"), zorder=6)
+    side = [(n, c) for n in path[:-1] for c in kids[n] if c not in on_path]
+    ax.plot(S(xyz[fork]), xyz[fork, 2], "o", ms=11, mfc="none", mec="#d1495b", mew=2.5, zorder=5)
+    ax.axhline(primary_top, color="#d1495b", ls="--", lw=1.1)
+    ax.text(win[0][1] - 0.03, primary_top - 0.015, f"limbs counted up to here:\nfork + {q.SCAFFOLD_PRIMARY_DIAMETERS:g} trunk diameters",
+            fontsize=9, ha="right", va="top", bbox=box("white"), zorder=6)
+    small = [c for _, c in side if wood(c) / total < q.MIN_SCAFFOLD_SHARE]
+    pct = lambda f: "less than 0.1%" if f < 0.001 else f"{f:.1%}"
+    t3 = (f"Follow the main path (black) from the base, at each fork into the child with the most wood. Every side limb met up to "
+          f"the red line that carries at least {q.MIN_SCAFFOLD_SHARE:.0%} of the tree's branch length is a scaffold, and so is the "
+          f"continuation of the path. A limb that forks again above the line counts once."
+          + (f" The {len(small)} small shoots below the line ({pct(max(wood(c) / total for c in small))} each) are not counted." if len(small) > 1 else
+             f" The small shoot below the line ({pct(wood(small[0]) / total)}) is not counted." if small else ""))
 
     # 4: above the zone, at each fork the child with more wood keeps the order
     ax = axs[3]
-    s1 = info["scaffolds"][0]["node"]
-    subtree, stack = set(), [s1]
-    while stack:
-        n = stack.pop(); subtree.add(n); stack.extend(kids[n])
-    ex, n = None, s1                       # first fork on scaffold 1 with a real second child
+    s1 = scaf[0]["node"]
+    st1 = subtree(s1)
+    ex, n = None, s1                       # first fork on scaffold 1, above the zone, with a real second child
     while kids[n]:
         ks = sorted(kids[n], key=lambda c: -sub[c])
-        if len(ks) > 1 and wood(ks[1]) >= 0.5 and xyz[n, 2] > zone:
+        if len(ks) > 1 and wood(ks[1]) >= 1.0 and xyz[n, 2] > zone:
             ex = (n, ks[0], ks[1]); break
         n = ks[0]
-    edges(ax, lambda c: ORDER_COLOURS[min(order[c], 4)] if c in subtree else "0.85",
-          lambda c: max(0.6, rad[c] * 90))
-    ax.axhspan(crotch, zone, color="#eda100", alpha=0.25, lw=0)
+    pts = xyz[list(st1)]
+    w4 = ((min(S(pts).min(), S(xyz[fork])) - 0.4, max(S(pts).max(), S(xyz[fork])) + 0.4),
+          (max(0, crotch - 0.4), pts[:, 2].max() + 0.15))
+    scan(ax, w4, 3)
+    edges(ax, lambda c: ORDER_COLOURS[min(order[c], 4)] if c in st1 else None, lambda c: max(0.6, rad[c] * 80))
+    edges(ax, lambda c: ORDER_COLOURS[0] if order[c] == 0 else None, lambda c: max(0.6, rad[c] * 80))
+    ax.axhspan(crotch, zone, color="#eda100", alpha=0.25, lw=0, zorder=1)
     if ex:
         f_, keep, other = ex
-        ax.plot(S(xyz[f_]), xyz[f_, 2], "o", ms=11, mfc="none", mec="0.1", mew=2.2)
+        ax.plot(S(xyz[f_]), xyz[f_, 2], "o", ms=11, mfc="none", mec="0.1", mew=2.2, zorder=5)
+        xs = (w4[0][0] + 0.22 * (w4[0][1] - w4[0][0]), w4[0][1] - 0.2 * (w4[0][1] - w4[0][0]))
         for k, (c, txt) in enumerate(((keep, f"this side: {wood(keep):.1f} m of wood\n→ keeps order {order[f_]}"),
                                       (other, f"this side: {wood(other):.1f} m\n→ order {order[other]}"))):
             fc = ORDER_COLOURS[min(order[c], 4)]
-            mid = (xyz[f_] + xyz[c]) / 2
-            ax.annotate(txt, (S(mid), mid[2]),
-                        (S(xyz[f_]) + (-0.75 if k == 0 else 0.75), xyz[f_, 2] + (0.35 if k == 0 else -0.3)),
-                        fontsize=9, ha="center", bbox=dict(boxstyle="round,pad=0.25", fc="white", ec=fc, lw=1.8),
-                        arrowprops=dict(arrowstyle="-|>", lw=1.0, color="0.2", mutation_scale=9))
-    pts = xyz[list(subtree)]
+            left = (S(xyz[keep]) <= S(xyz[other])) == (k == 0)
+            ax.annotate(txt, (S(xyz[f_]), xyz[f_, 2]), (xs[0 if left else 1], w4[1][0] + (0.62 if left else 0.2)),
+                        fontsize=9, ha="center", bbox=dict(boxstyle="round,pad=0.25", fc="white", ec=fc, lw=1.8), zorder=6,
+                        arrowprops=dict(arrowstyle="-|>", lw=1.0, color="0.2", mutation_scale=9, shrinkB=7))
     t4 = ("Above the zone, at every fork the child with more wood beyond the fork keeps the order and the "
           "others get the next order. Direction plays no part. Shown on scaffold 1; the same applies to every branch.")
 
-    steps = [("1  Find the crotch", t1, win), ("2  Crotch zone and trunk", t2, win),
-             ("3  Scaffolds", t3, win),
-             ("4  Order above the zone", t4,
-              ((min(S(pts).min(), S(xyz[fork])) - 0.4, max(S(pts).max(), S(xyz[fork])) + 0.4),
-               (max(0, crotch - 0.4), pts[:, 2].max() + 0.15)))]
+    steps = [("1  Crotch height, on the cloud", t1, win), ("2  Crotch zone and trunk", t2, win),
+             ("3  Scaffolds (primary limbs)", t3, win), ("4  Order above the zone", t4, w4)]
     for ax, (title, text, w) in zip(axs, steps):
         ax.set_xlim(*w[0]); ax.set_ylim(*w[1]); ax.set_aspect("equal")
         ax.set_xticks([]); ax.set_yticks([])
         for sp in ax.spines.values():
             sp.set_color("0.6")
         ax.set_title(title, loc="left", fontsize=13, fontweight="bold")
-        ax.set_xlabel("\n".join(textwrap.wrap(text, 70)), fontsize=10, loc="left", labelpad=8)
-    handles = [plt.Line2D([], [], color=c, lw=4) for c in ORDER_COLOURS[:5]]
-    fig.legend(handles, ["trunk", "order 1", "order 2", "order 3", "order 4+"], loc="lower center", ncol=5,
-               frameon=False, fontsize=11, bbox_to_anchor=(0.5, -0.01))
+        ax.set_xlabel("\n".join(textwrap.wrap(text, 74)), fontsize=10, loc="left", labelpad=8)
+    handles = [plt.Line2D([], [], color=c, lw=4) for c in ORDER_COLOURS[:5]] + \
+              [plt.Line2D([], [], ls="", marker="o", ms=5, color="0.7")]
+    fig.legend(handles, ["trunk", "order 1", "order 2", "order 3", "order 4+", "scan points"], loc="lower center", ncol=6,
+               frameon=False, fontsize=11, bbox_to_anchor=(0.5, 0.0))
     for ext in ("png", "jpg"):
         path = out_dir / f"order_rule_{tree.lower()}.{ext}"
         fig.savefig(path, dpi=200, bbox_inches="tight", facecolor="white")
         print("wrote", path)
     plt.close(fig)
+
+
+def circle_vs_outline():
+    """Skeleton circle against trunk outline, over the trees that have both (work/metrics/qsm_all.csv)."""
+    import csv
+    with open(ROOT / "work" / "metrics" / "qsm_all.csv", newline="") as f:
+        r = [float(x["trunk_diameter_skeleton_cm"]) / float(x["trunk_diameter_equiv_cm"])
+             for x in csv.DictReader(f) if x["tcsa_source"] == "outline"]
+    return f"on the {len(r)} trees with both, its diameter is a median {np.median(r):.2f} times the outline's"
 
 
 def trunk_angle_figure(out_dir, tree="MIR1_T08"):
@@ -844,11 +885,12 @@ def trunk_angle_figure(out_dir, tree="MIR1_T08"):
     import open3d as o3d
     import textwrap
     from matplotlib.patches import Arc, Circle, Polygon
+    from scipy.spatial import cKDTree
     q = load_module("qsm", ROOT / "pipeline" / "06_qsm.py")
     td = tree_dir(tree)
     sk = json.loads((td / "02_skeleton.json").read_text())
     m = json.loads((td / "06_qsm_tree.json").read_text())["metrics"]
-    order, _, _, info = q.label(sk)
+    order, _, _, info = stage7_labels(q, sk, td)
     nodes = sk["nodes"]
     xyz = np.array([n["xyz"] for n in nodes]); rad = np.array([n["radius"] for n in nodes])
     par = np.array([n["parent"] for n in nodes])
@@ -892,7 +934,7 @@ def trunk_angle_figure(out_dir, tree="MIR1_T08"):
         "(shoelace formula) is the TCSA. Directions without scan points (here the lower half) are interpolated "
         "between the measured ones, one reason TCSA varies between scans. Where a scan has no outline, the "
         "skeleton's fitted circle is used "
-        f"instead (over all trees it gives a diameter about 6% larger in the median).", 55)), fontsize=9)
+        f"instead ({circle_vs_outline()}).", 55)), fontsize=9)
 
     # (b) 3D: the scaffold direction and its two angles
     bx = fig.add_subplot(gs[0, 1:], projection="3d")
@@ -901,6 +943,10 @@ def trunk_angle_figure(out_dir, tree="MIR1_T08"):
     v = q._direction(xyz, kids, sub, p, c)
     base = xyz[p]
     near = np.linalg.norm(xyz - base, axis=1) < 0.9
+    box3 = cloud[(np.abs(cloud[:, :2] - base[:2]) < 0.68).all(axis=1) & (cloud[:, 2] > base[2] - 0.15)
+                 & (cloud[:, 2] < base[2] + 0.8)]
+    bx.scatter(*box3[:: max(1, len(box3) // 9000)].T, s=0.5, c="0.72", lw=0, alpha=0.6, depthshade=False,
+               rasterized=True)
     for n in np.where(near & (par >= 0))[0]:
         pp = par[n]
         bx.plot(*xyz[[pp, n]].T, color=ORDER_COLOURS[min(order[n], 4)], lw=max(0.6, rad[n] * 60), alpha=0.55)
@@ -957,6 +1003,8 @@ def trunk_angle_figure(out_dir, tree="MIR1_T08"):
         while run < 0.8 and kids[n]:
             n = max(kids[n], key=lambda kk: sub[kk]); chain.append(n); run += np.linalg.norm(xyz[n] - xyz[par[n]])
         pts = xyz[chain]
+        limb_pts = cloud[cKDTree(pts).query(cloud, distance_upper_bound=0.12)[0] < 0.12]   # the limb's own points
+        cx.scatter(X(limb_pts), Z(limb_pts), s=0.6, c="0.72", lw=0, rasterized=True, zorder=0)
         cx.plot(X(pts), Z(pts), color=ORDER_COLOURS[1], lw=6, solid_capstyle="round", alpha=0.85)
         tip = b + v * q.ANGLE_PATH_M
         cx.annotate("", (X(tip), Z(tip)), (0, 0), arrowprops=dict(arrowstyle="-|>", lw=2.4, color="0.05"))
@@ -979,7 +1027,7 @@ def trunk_angle_figure(out_dir, tree="MIR1_T08"):
             cp = cx.get_position()
             fig.text(cp.x0, cp.y1 + 0.045, "(c) Each scaffold in its own vertical plane: the drawn angle is the "
                      "true one", fontsize=11.5)
-    fig.text(0.125, 0.035, "In (c) the view is turned for each scaffold: the horizontal axis points in the "
+    fig.text(0.125, 0.035, "Grey: scan points. In (c) the view is turned for each scaffold: the horizontal axis points in the "
              "scaffold's own azimuth and the vertical axis is height, so the drawn angle from the vertical is the "
              "true one. A single side view (as in the summary figure) shows limbs leaning towards or away from "
              "the viewer as more upright than they are.", fontsize=9, va="top", wrap=True)
@@ -1050,6 +1098,8 @@ def validation_figure(out_dir, trees=("MIR1_T08", "MIR1_T02", "MIR1_T05")):
         sk = json.loads((tree_dir(t) / "02_skeleton.json").read_text())
         xyz = np.array([n["xyz"] for n in sk["nodes"]]); par = np.array([n["parent"] for n in sk["nodes"]])
         rad = np.array([n["radius"] for n in sk["nodes"]])
+        pts = np.asarray(o3d.io.read_point_cloud(str(tree_dir(t) / "01_voxel40mm.ply")).points)
+        ax.scatter(pts[:, 0], pts[:, 2], s=2.5, c="0.78", lw=0, rasterized=True)
         for c in np.where(par >= 0)[0]:
             ax.plot(xyz[[par[c], c], 0], xyz[[par[c], c], 2], color="#5a3a1a", lw=max(0.4, rad[c] * 45))
         val = json.loads((tree_dir(t) / "validation.json").read_text())
@@ -1059,7 +1109,7 @@ def validation_figure(out_dir, trees=("MIR1_T08", "MIR1_T02", "MIR1_T05")):
             sp.set_color(VC[val["verdict"]]); sp.set_linewidth(2)
         ax.set_title(f"{t}: wood {val['metrics']['wood_m']:.0f} m", fontsize=11, color=VC[val["verdict"]],
                      fontweight="bold")
-        ax.set_xlabel("total length of the\nskeleton's branches", fontsize=9)
+        ax.set_xlabel("total length of the skeleton's\nbranches (grey: scan)", fontsize=9)
     fig.text(0.53, 0.895, "(b) Indicator 2: total branch length (same scale)", fontsize=12)
 
     # (c) every tree on the two indicators
@@ -1108,7 +1158,8 @@ def validation_figure(out_dir, trees=("MIR1_T08", "MIR1_T02", "MIR1_T05")):
     ax.yaxis.set_major_formatter(plt.matplotlib.ticker.PercentFormatter(1.0))
     for sp in ("top", "right"):
         ax.spines[sp].set_visible(False)
-    ax.legend(loc="upper left", fontsize=9.5, frameon=True, framealpha=0.9, bbox_to_anchor=(0.02, 0.97))
+    ax.legend(loc="upper center", fontsize=9.5, frameon=False, ncol=5, bbox_to_anchor=(0.5, -0.11), columnspacing=1.2,
+              handletextpad=0.3)
     ax.set_title(f"(c) All {len(rows)} trees on the two indicators: thresholds set from visual checks, "
                  "verdict from the region", loc="left", fontsize=12)
     for ext in ("png", "jpg"):
