@@ -110,6 +110,7 @@ Once per Unity project: `python unity/make_ambience.py` (orchard sounds) and
 | Figure | Command |
 |---|---|
 | Report figures (stages, extraction, crotch, validation) | `python figures/report_figures.py <out_dir>` |
+| Qualitative rows: input, skeleton, QSM, distance to the QSM | `python figures/qualitative_figures.py --trees MIR1_T08 MIR2_T133 MIR3_T59` |
 | One tree in 3D: cloud, skeleton, hanging wood | `blender -b --factory-startup --python figures/render_scene.py -- out.png MIR3_T51 --model` |
 | One tree coloured by branch order | `blender -b --factory-startup --python figures/render_order.py -- <tree_dir>` |
 | The scorecard and photo figures | written by `scorecard.py report` and `photo_compare.py` |
@@ -118,3 +119,7 @@ Once per Unity project: `python unity/make_ambience.py` (orchard sounds) and
 
 `python tools/export_work.py --dry-run`, then without `--dry-run`. This makes a lean zip of `work/` per
 plot, without the files the pipeline rebuilds.
+
+Field sheets for ground-truth measurements: `python evaluation/ground_truth_sheet.py <tree> [<tree> ...]`
+(`work/ground_truth/<tree>/sheet.pdf` for the field team; `model_values.json` stays with us, so the
+measurement is blind).

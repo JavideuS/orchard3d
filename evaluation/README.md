@@ -27,6 +27,12 @@ Definitions in `reviews/README.md`; labels in `reviews/crotch_labels.json`.
 | `eval_labels.py` | Scores the crotch and scaffold rules against the labels; leave-one-plot-out tuning |
 | `scaffold_gallery.py` | Skeleton coloured by counted scaffold over the cloud, for the trees where count and label disagree |
 
+## Field measurements
+
+| File | What it does |
+|---|---|
+| `ground_truth_sheet.py <tree> [...] [--out dir]` | Field sheet per tree for the ground truth: 2-page PDF (the scan with each measurement drawn where it is taken, numbered by priority; location and an empty table) + `model_values.json`, the pipeline's values kept off the sheet so the measurement is blind; `work/ground_truth/<tree>/` |
+
 ## Photo check (drone photos of the four showcase trees)
 
 The photos (`../DJI_202602251123_005/`, 287 JPGs) are not in the repo. Order: trees -> pose -> segment -> sam
@@ -41,6 +47,6 @@ writes the `*_refined/` folders.
 | `photo_cameras.py` (module) | Camera of each photo: Metashape's aligned camera and adjusted lens, converted to the cloud's frame (UTM 30N, ellipsoidal heights), or the refined EXIF angles; `load_poses()` / `photo_camera()`, same interface as `photo_trees.Camera` |
 | `photo_pose.py <photo_dir> --plot <PLOT> [--trees ...] [--overlay N]` | Refines each photo's gimbal angles so the main tree's scan points fall on a non-green tree mask (fixes the drifting gimbal yaw, up to ~6 deg); `photo_poses.csv` + EXIF/refined overlays in `work/photos/<PLOT>/` |
 | `photo_segment.py <photo_dir> [--trees ...] [--debug] [--poses ...]` | Tree mask of each orbit photo from ground-plane parallax (what stands above the ground, no model or scan used): neighbouring photos warped onto it through the ground; `work/photos/<PLOT>/masks/` |
-| `photo_sam.py <photo_dir> [--trees ...] [--redo] [--poses ...]` | Final tree mask of each orbit photo: SAM 2 completes and cleans the `photo_segment.py` mask (F1 0.77 vs 0.66 against hand labels); needs the weights in `work/models/` and a Python with torch + transformers (`SAM_PY`); `work/photos/<PLOT>/masks_sam/` |
+| `photo_sam.py <photo_dir> [--trees ...] [--redo] [--poses ...]` | Final tree mask of each orbit photo: SAM 2 completes and cleans the `photo_segment.py` mask (F1 0.80 vs 0.69 against hand labels); needs the weights in `work/models/` and a Python with torch + transformers (`SAM_PY`); `work/photos/<PLOT>/masks_sam/` |
 | `photo_label.py sample\|serve\|score` | Hand-labelled check of the photo tree masks: stratified pixel sample on 8 photos, blind tree / not-tree clicks in a local page (127.0.0.1), then unbiased recall / precision of any mask (colour, parallax, sam, a folder of PNGs) with bootstrap intervals; `work/photos/<PLOT>/labels/` |
 | `photo_compare.py <photo_dir> [--trees ...] [--mask sam\|parallax\|colour] [--poses ...] [--tol N] [--figs-only]` | Photo as ground truth (default: the showcase trees, `pipeline_paths.SHOWCASE_TREES`): scan / ours / PyTLidar / hybrid drawn with each photo's camera; silhouette recall / precision against the photo's tree mask, branch diameters measured in the photos vs each model; tables + report figures in `work/photos/<PLOT>/compare/` |
