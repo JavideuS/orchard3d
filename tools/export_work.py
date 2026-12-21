@@ -17,6 +17,7 @@ Left out unless --full (all rebuilt by the pipeline, or only useful for debuggin
 Kept per tree: 00_tree.laz, 02_skeleton.{json,obj}, 03_mesh_stats.json, 04_tree.glb,
     06_qsm_*, metadata.json, validation.json. Kept per plot: 00_metadata.json, tree_ids.json,
     qsm_<PLOT>.csv, the 00_*.png overviews. Plus metrics/, figs/ and the QSM comparison folders.
+Every export also gets README.txt (tools/export_README.txt): what each zip holds.
 """
 import argparse
 import shutil
@@ -28,6 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / "work"
+README = Path(__file__).with_name("export_README.txt")
 
 NEVER_DIRS = {"logs", "archive", "__pycache__"}
 NEVER_FILES = ["*.log", "*.blend1", "*.pyc"]
@@ -92,6 +94,7 @@ def main():
 
     print(f"{'total':10s} {total_n:5d} files  {total_b / 1e6:8.1f} MB")
     if not args.dry_run:
+        shutil.copy2(README, args.out / "README.txt")
         out_size = sum(p.stat().st_size for p in args.out.rglob("*") if p.is_file())
         print(f"written to {args.out}  ({out_size / 1e6:.1f} MB on disk)")
 
