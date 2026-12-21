@@ -4,6 +4,11 @@ Turns drone photogrammetry point clouds of an orchard into game-ready trees for 
 
 Built for leafless pistachio plots scanned with a drone and reconstructed in Metashape (LAZ with RGB, UTM 30N), at CAR-CSIC (Nov-Dec 2026).
 
+<img src="docs/img/photo_model_mir3_t56.gif" width="420" alt="Drone photos of tree MIR3 T56 from four sides, flicking with the 3D model drawn over them">
+
+*Tree MIR3 T56 from four sides: the drone photo, then the 3D model (`04_tree.glb`) drawn over it with that photo's
+own camera (`evaluation/photo_model.py`).*
+
 ```
 plot.laz ──► 0 Extract ──► 1 Clean ──► 2 Skeleton ──► 3 Mesh ──► 4 Validate ──► 5 Package ──► 6 Orchard
            one cloud      recentred,   branch graph   closed mesh   usable /      tree.glb +    Unity scene

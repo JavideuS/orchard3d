@@ -43,6 +43,7 @@ TILE = 560         # figure tile (px, square)
 MARGIN = 0.56      # crop half-size = MARGIN x the render's larger extent
 ALPHA = 0.8        # model opacity over the photo
 FLICK_MS = 900     # --gif: time per frame
+GIF_TILE = 480     # --gif: tile size (px; --gif-size)
 
 
 # ---------------------------------------------------------------- Blender side (run by render())
@@ -180,7 +181,7 @@ def run_tree(t, plot, photo_dir, meta, poses, n_views, out, gif):
         for j, im in enumerate(row):
             one.paste(im, (j * (TILE + 8), 0))
         one.save(out / "views" / f"{t}_{b:03.0f}.jpg", quality=90)
-        flick.append((to_img(p["photo"], 480), to_img(p["over"], 480)))
+        flick.append((to_img(p["photo"], GIF_TILE), to_img(p["over"], GIF_TILE)))
     rt = [f"{b:.0f}°" for _, b in views]
     name = t.replace("_", " ")
     notes = ["Each render uses the photo's own camera (position, angles and lens from the Metashape project",
@@ -192,7 +193,7 @@ def run_tree(t, plot, photo_dir, meta, poses, n_views, out, gif):
               cols, rt, title=f"{name}: the 3D model against the drone photos", notes=notes
               ).save(out / f"{t}_model.jpg", quality=88)
     if gif:
-        k = math.ceil(math.sqrt(len(flick))); g = 480
+        k = math.ceil(math.sqrt(len(flick))); g = GIF_TILE
         frames = []
         for f in (0, 1):
             im = Image.new("RGB", (k * g + (k - 1) * 6, math.ceil(len(flick) / k) * (g + 6) - 6), "white")
@@ -215,9 +216,10 @@ def main():
     ap.add_argument("--views", type=int, default=4)
     ap.add_argument("--poses", choices=SOURCES, help="camera source (default: Metashape when the plot has its project)")
     ap.add_argument("--gif", action="store_true", help="also a flicking GIF photo / model over photo")
+    ap.add_argument("--gif-size", type=int, default=GIF_TILE, help="GIF tile size in px (README copy: 300)")
     ap.add_argument("--scale", type=float, default=S)
     args = ap.parse_args()
-    globals()["S"] = args.scale
+    globals()["S"] = args.scale; globals()["GIF_TILE"] = args.gif_size
     poses = load_poses(args.plot, args.poses)
     meta = {r["FileName"]: r for r in read_meta(args.photo_dir)}
     out = ROOT / "work" / "photos" / args.plot / folder("model", poses[next(iter(poses))]["_source"])
