@@ -88,6 +88,7 @@ python evaluation/photo_pose.py $P --plot MIR3            # refine the camera an
 python evaluation/photo_segment.py $P                     # tree masks from ground parallax
 $SAM_PY evaluation/photo_sam.py $P                        # cleaned masks (SAM 2 weights in work/models/)
 python evaluation/photo_compare.py $P --trees <ids>       # every model against the photos
+python evaluation/photo_model.py $P --trees <ids> --gif   # the 3D model (04_tree.glb) rendered over the same photos
 ```
 
 `evaluation/photo_label.py` checks the masks against hand clicks; it is only needed if the masking

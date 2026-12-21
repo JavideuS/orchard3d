@@ -190,6 +190,17 @@ adjusted calibration) and is now the default camera of `photo_segment.py`, `phot
   sensor. Silhouette agreement still tests what the reconstruction and the models lost (the photos show twigs the
   dense matching never produced), but say "against the source images", not "independent ground truth".
 
+## Done: the 3D model over the photos (Dec 21)
+
+Asked by Mir: the model itself, not the QSM silhouettes. `evaluation/photo_model.py <photo_dir> [--trees ...]
+[--gif]` (~20 s per tree) renders `04_tree.glb` in Blender (Workbench, scan vertex colours) with a pinhole
+camera of each photo's Metashape focal length and principal point, undistorts the photo into that camera and writes
+photo | model | model over the photo for the views `photo_compare.py` picked (`work/photos/MIR3/model/`).
+Check on T56: render = numpy projection of the mesh to < 1 px; best 2-D shift of the render against the SAM mask
+<= 1 px at 1/2 scale (~3 mm) in all four views, the same as the scan. What looks offset is the model: the trunk base
+a few cm wider than the real trunk (grass and shadow at the foot in the scan), some limbs beside the photo's.
+The cameras are not tuned to the model, so the figure shows the model's errors as they are. Nothing is scored.
+
 ## Done: comparison with the photos (Dec 7)
 
 `evaluation/photo_compare.py <photo_dir> [--trees ...] [--every N] [--views 4]` (~8.5 min for the 4 trees,
