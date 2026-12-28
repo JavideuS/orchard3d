@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>orchard3d: full results</title>
+<meta name="description" content="Detailed results of orchard3d: the scorecard against PyTLidar, the drone photo check, the classical limit of rule-based gap bridging, the comparison with TreeQSM and the open points.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top"><div class="wrap">
+  <a class="brand" href="./">orchard3d</a>
+  <nav aria-label="Page"><a href="./#trees">3D trees</a><a href="./#how">How it works</a><a href="results.html" aria-current="page">Full results</a><a href="./#videos">Videos</a><a href="./#downloads">Reports</a></nav>
+</div></header>
+
+<div class="hero">
+  <img src="img/orchard.jpg" alt="The MIR3 plot rebuilt in Unity: leafless pistachio trees made by the pipeline, standing on grass under a blue sky">
+  <div class="cap"><div class="wrap">
+    <h1>Full results: what the trees get right, and where the checks stop</h1>
+    <p>From three photogrammetry scans of the orchard, the pipeline extracts every tree and builds a branch skeleton for it. Each skeleton becomes a closed mesh that knows which branch every vertex belongs to, so a cut in VR removes exactly the wood beyond it.</p>
+  </div></div>
+</div>
+
+<div class="wrap">
+<div class="lede">
+  <div class="figs">
+    <div><b>280</b><span>trees extracted from 257 M points; 117 usable, including all six hand-cut reference trees</span></div>
+    <div><b>75%</b><span>of limbs cut out over 0.2 m are put back on the right limb (PyTLidar 20%)</span></div>
+    <div><b>0 / 34</b><span>loose pieces per tree, ours / PyTLidar, on the same clean clouds</span></div>
+    <div><b>0.83 / 0.84</b><span>silhouette F1 against 280 drone photos, ours / PyTLidar</span></div>
+  </div>
+  <p class="col">Our models stay connected, rejoin limbs across scan gaps far more often and fit the trunk size better than the baseline. PyTLidar, the Python port of TreeQSM, matches the photos slightly better and invents slightly less wood. Both methods were given the same clean clouds.</p>
+  <nav class="toc" aria-label="Sections"><a href="#makes">What it makes</a><a href="#scorecard">Against the baseline</a><a href="#photos">Against the real trees</a><a href="#limit">Where the scan stops deciding</a><a href="#treeqsm">Against TreeQSM</a><a href="#open">Still open</a><a href="#report">Report and code</a></nav>
+</div>
+
+<section id="makes">
+  <h2>One command per plot, from the scan to a tree you can cut</h2>
+  <div class="two">
+    <div class="col">
+      <p>The input is three drone photogrammetry scans of the same orchard (MIR1, MIR2, MIR3). They are leafless, one-sided and noisy, and how much of each tree they contain varies about a hundredfold. The pipeline removes the ground and splits the plot into trees. For each tree it then cleans the cloud, builds a skeleton and a closed mesh, gives a verdict (usable, borderline, young or rejected), packages levels of detail and labels the structure: trunk, crotch, scaffolds and branch order.</p>
+      <ul class="list">
+        <li>Extraction recovers 99.6–100% of the points of each hand-cut reference tree (precision 85–97%).</li>
+        <li>Every mesh is one closed piece of wood with per-vertex branch data. Counting the twigs, 261 of 286 trees are one continuous piece.</li>
+        <li>The crotch is within 6 cm of my labels on held-out MIR1 and MIR3 trees (0.27 m on the sparse MIR2). The scaffold count matches the labels on 41 of 59 trees.</li>
+        <li>About 10–50 s per tree on a laptop CPU. Reruns give byte-identical files.</li>
+      </ul>
+    </div>
+    <figure style="margin-top:0"><img src="img/pipeline.jpg" alt="Diagram of the pipeline: plot scan, ground removed, trees split, then per tree the clean cloud, skeleton, closed mesh, verdict, levels of detail, the Unity orchard scene and the labelled structure"><figcaption><b>The stages</b>, on MIR1 and its example tree MIR1_T08. The orchard scenes in Unity are built from the packaged trees.</figcaption></figure>
+  </div>
+</section>
+
+<section id="scorecard">
+  <h2>Against the baseline: right limbs, no loose wood, same input</h2>
+  <p class="col">The scorecard asks what a usable tree needs rather than how close a surface lies to the points. It covers 46 trees that have both models, scored with the same code. PyTLidar runs on the same deduplicated clouds as ours: with the raw scan's duplicate points its coverage looks better and its structure worse.</p>
+  <h3>Cut a stretch of limb out of the scan, rebuild the tree: is the rest put back on the right limb?</h3>
+  <div class="key"><span><i style="background:var(--ours)"></i>ours</span><span><i style="background:var(--pyt)"></i>PyTLidar</span></div>
+  <div class="bars" id="cuts"></div>
+  <div class="scroll"><table>
+    <thead><tr><th>46 trees</th><th class="n">Ours</th><th class="n">PyTLidar</th><th class="n">Hybrid</th></tr></thead>
+    <tbody id="score"></tbody>
+  </table></div>
+  <figure><img src="img/fate.jpg" alt="MIR2_T133, a sparse tree: the fate of each scan point for the raw cloud, PyTLidar, ours and the hybrid, coloured joined well, joined badly, loose or dropped"><figcaption><b>MIR2_T133, a sparse tree</b>, and what each model does with every scan point. PyTLidar leaves whole limbs loose (pink): in VR, wood floating in the air. Ours joins them, at the cost of some wood the scan does not show. The hybrid is our trunk with PyTLidar's branches, kept as a superseded variant.</figcaption></figure>
+</section>
+
+<section id="photos">
+  <h2>Against the real trees: the drone photos</h2>
+  <p class="col">The four MIR3 showcase trees were flown in close orbits (287 photos, about 6 m away, 1.6 mm a pixel). Each model is drawn with the camera that the photogrammetry project computed for the photo, so it lands on the same pixels as the real tree. A mask of the tree is made without the scan or any model (parallax between neighbouring photos, then SAM 2). Each model is then scored on how much of the tree it covers (recall), how much of it lies on the tree (precision) and the F1 of the two.</p>
+  <figure><img src="img/photo_row.jpg" alt="MIR3_T56 in one drone photo, then the scan, our model, PyTLidar and the hybrid drawn on the same photo"><figcaption><b>MIR3_T56</b>, one of about 70 views: the photo, then the scan and each model drawn on it, see-through so the real branches show underneath.</figcaption></figure>
+  <div class="scroll"><table>
+    <thead><tr><th>Silhouette F1</th><th class="n">Photos</th><th class="n">Scan</th><th class="n">Ours</th><th class="n">PyTLidar</th><th class="n">Hybrid</th></tr></thead>
+    <tbody id="photo"></tbody>
+  </table></div>
+  <div class="two">
+    <div class="col">
+      <h3 style="margin-top:0">The photos found a real fault</h3>
+      <p>A first version of our model was last on every tree (F1 0.73, PyTLidar 0.82). Swapping one ingredient at a time showed that the radii were fine and the axes were not. Our limb axes ran 3–4 cm off the real branches, about one limb radius, because the smoothing cut corners. A smoothing that does not shrink, finer slices and re-centring on the bark fixed it. Volume R² and the surface fit rose as well.</p>
+      <h3>What is left is precision</h3>
+      <p>Ours covers about as much of the tree as PyTLidar (median recall 0.77 against 0.78) but draws more wood where the photo has none (precision 0.90 against 0.92). The likely place is the joins across scan gaps, which PyTLidar never makes. The scan itself covers 81–87% of the tree in the photos; the rest is fine wood it never had.</p>
+      <h3>Different goals</h3>
+      <p>The photo score measures only the outline. The joins are what keeps each tree in one cuttable piece; PyTLidar's loose pieces still lie on the tree, so the photos do not penalise them, but in VR they would be wood floating in the air. A small loss of photo precision is worth paying for that, and measures of what a trainee sees, like the scorecard above, are the better guide.</p>
+    </div>
+    <div class="note">
+      <p><b>How far to trust it.</b> The masks score F1 0.80 against 2,010 hand-labelled pixels, so the mask sets the floor of every number. The photos are the ones the scan was computed from, not an independent sensor, and the axis fix was chosen on them. The comparison is in 2D, over about 70 views per tree.</p>
+      <p style="margin:0">The order is the same with every mask, with both camera versions and at tighter tolerances. The orbit trees are dense, so the photos cannot judge the routes across long gaps, where the scorecard separates the methods most.</p>
+    </div>
+  </div>
+  <figure><img src="img/photo_zoom.jpg" alt="MIR3_T51 from one photo: the whole tree and a full-resolution close-up of the crown, with the scan and each model drawn on it"><figcaption><b>MIR3_T51, close-up</b> at full resolution, in the part of the crown where the models differ most.</figcaption></figure>
+</section>
+
+<section id="limit">
+  <h2>Where the scan stops deciding: about half a metre of missing limb</h2>
+  <div class="two">
+    <div class="col">
+      <p>Every model has to decide where the wood beyond a scan gap belongs. Cutting known stretches out of well-scanned limbs gives the answer. The best general link rule puts the cut-off wood back on its own limb about three times in four up to 0.5 m. Past about 0.75 m, nothing in the scan geometry decides. Route links, now the default, are right on 61% of all cuts, against 45% before.</p>
+      <p>That is the classical limit of a rule-based pipeline on these scans. Longer gaps need prior knowledge of how pistachio limbs grow, which is the case for a learned completion model.</p>
+    </div>
+    <figure style="margin-top:0"><img src="img/cuts.jpg" alt="Line chart: share of cuts put back on their own limb against the gap length, for several link rules, falling from about 0.8 to 0.2 past 0.5 m; and bars of how many scan points sit behind a gap on each plot"><figcaption><b>Controlled gaps.</b> Left: share of cut-off wood put back on its own limb by gap length, one line per link rule. Right: share of each plot's scan behind a gap. MIR2 has a third of its points behind gaps up to 0.5 m.</figcaption></figure>
+  </div>
+</section>
+
+<section id="treeqsm">
+  <h2>Against TreeQSM: the same thick wood, different fine wood</h2>
+  <p class="col">Six trees, two per plot, run through MATLAB TreeQSM with its own parameter search, and our order rule applied to both. PyTLidar reproduces TreeQSM within TreeQSM's own run-to-run spread.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Quantity</th><th>Agreement</th></tr></thead>
+    <tbody id="tq"></tbody>
+  </table></div>
+</section>
+
+<section id="open">
+  <h2>Still open</h2>
+  <div class="two">
+    <ul class="list col">
+      <li><b>No field measurements yet.</b> Trunk diameters differ by up to 31% between the two methods, and only field girths can say which is right. The sheets for the field team are generated per tree (right).</li>
+      <li><b>Wood drawn where there is none.</b> A quarter of our length on the 46 comparison trees has no scan points along it, mostly joins across gaps. This is the price of a connected tree, and what costs us precision in the photos.</li>
+      <li><b>Long gaps and fine twigs.</b> Twigs the drone missed stay missing, and trees with too many gaps are rejected rather than repaired. A learned completion model, kept identifiable as inferred, is the natural next step.</li>
+      <li><b>Scaffold count.</b> It matches my labels on 41 of 59 trees. Three limbs leaving together, or one limb dividing just above them, is the borderline of the definition itself. A second rater would bound what any rule can reach.</li>
+      <li><b>Meshes.</b> Keeping the tip stubs pushes 18 trees over the 60k-triangle budget and leaves short spurs. They are to be checked in the simulator and fixed in the mesh stage.</li>
+    </ul>
+    <figure style="margin-top:0"><img src="img/field_sheet.jpg" alt="Field sheet for MIR1_T08: the tree in grey from the south and from above, and close-ups of the crotch from four sides, with numbered measurement rings and lines"><figcaption><b>Field sheet, MIR1_T08.</b> Each measurement is drawn where it is taken, numbered and colour-coded by priority. The pipeline's values stay off the sheet, so the measurements are blind.</figcaption></figure>
+  </div>
+</section>
+
+<section id="report">
+  <h2>Report and code</h2>
+  <p class="col">The <a href="downloads/orchard3d_report_extended.pdf">extended report</a> (64 pages) explains every stage, the alternatives that were tried, each fixed value as a general rule, and all the checks above with their limits; the <a href="downloads/orchard3d_report.pdf">report</a> gives the work in six pages. The pipeline lives in the <a href="https://github.com/JavideuS/orchard3d">orchard3d repository</a>: the README has the results table, <code>docs/workflows.md</code> the commands, and <code>docs/evaluation.md</code> what each measure means and where it favours us.</p>
+</section>
+
+<footer><p>Figures from the orchard3d pipeline: <code>evaluation/scorecard.py</code>, <code>evaluation/photo_compare.py</code>, <code>evaluation/classical_limit.py</code> and <code>tools/ground_truth_sheet.py</code>. The orchard scene comes from the simulator.</p>
+  <p>Code under the MIT license; reports, figures and videos under CC BY 4.0. This site was written with the help of an AI assistant; every number and figure on it comes from the pipeline and the reports.</p></footer>
+</div>
+
+<script>
+{
+const cuts = [["0.2 m gap, 130 cuts", 75, 20], ["0.5 m gap, 115 cuts", 54, 3], ["1.0 m gap, 82 cuts", 20, 5]];
+document.getElementById("cuts").innerHTML = cuts.map(([l, o, p]) =>
+  `<div class="bar"><span>${l}</span><div class="row"><i style="width:${o}%;background:var(--ours)"></i>${o}%</div><div class="row"><i style="width:${p}%;background:var(--pyt)"></i>${p}%</div></div>`).join("");
+
+// [label, ours, PyTLidar, hybrid, index of the best (0-2) or -1]
+const score = [
+  ["Volume ~ trunk cross-section, R²", "0.73", "0.65", "0.66", 0],
+  ["Branch volume ~ trunk cross-section, R²", "0.55", "0.49", "0.45", 0],
+  ["Pipe ratio at forks, median (1 = pipe model)", "0.78", "0.76", "0.71", 0],
+  ["U-turns per tree", "0.5", "10.0", "6.2", 0],
+  ["Loose pieces per tree", "0", "33.7", "0", -1],
+  ["Implausible bridges per tree", "1.8", "2.0", "2.3", 0],
+  ["Invented wood share", "0.24", "0.21", "0.24", 1],
+  ["Scan within 0.12 m, joined well", "93%", "66%", "90%", 0],
+  ["Surface fit (PCC, 2 cm)", "70%", "54%", "63%", 0],
+  ["Photo silhouette F1, median of 280 photos", "0.83", "0.84", "0.82", 1]];
+document.getElementById("score").innerHTML = score.map(([l, ...v]) => {
+  const b = v.pop();
+  return `<tr><td>${l}</td>${v.map((x, i) => `<td class="n${i === b || (b < 0 && x === "0") ? " best" : ""}">${x}</td>`).join("")}</tr>`;
+}).join("");
+
+const photo = [["MIR3_T51", 79, .878, .833, .840, .823], ["MIR3_T16", 90, .876, .833, .848, .826],
+               ["MIR3_T56", 72, .861, .799, .809, .791], ["MIR3_T11", 39, .876, .819, .845, .827]];
+document.getElementById("photo").innerHTML = photo.map(([t, n, s, ...m]) => {
+  const best = Math.max(...m);
+  return `<tr><td>${t}</td><td class="n">${n}</td><td class="n">${s.toFixed(3)}</td>${m.map(x => `<td class="n${x === best ? " best" : ""}">${x.toFixed(3)}</td>`).join("")}</tr>`;
+}).join("");
+
+const tq = [
+  ["Height", "Within 1.2% on all six trees."],
+  ["Crotch height", "Within 0.21 m on all six."],
+  ["Scaffold count", "Same on 4 of 6. On the two MIR1 trees TreeQSM's model gives three and ours two."],
+  ["Trunk diameter at 0.3 m", "Within 2% on the dense MIR1. TreeQSM's is 30% smaller on the sparse MIR2, where it fits cylinders to a trunk seen from one side. Field girths decide."],
+  ["Total branch length", "Within 6% on the dense plots. On MIR2 TreeQSM's is 13–30% longer, partly from duplicate points in its input."],
+  ["Wood volume", "TreeQSM's is about half of ours on MIR1 and 8–19% lower on MIR3. Photogrammetric blur inflates fitted radii, and TreeQSM shrinks its own; only field data can say which is right."],
+  ["Repeatability", "TreeQSM's volume varies 4–6% between repeats on MIR1 and 22–29% on MIR2. Ours is deterministic."]];
+document.getElementById("tq").innerHTML = tq.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("");
+}
+</script>
+</body>
+</html>

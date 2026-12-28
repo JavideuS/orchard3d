@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>orchard3d: pistachio trees from drone scans, ready to prune in VR</title>
+<meta name="description" content="A pipeline that turns drone photogrammetry of a leafless pistachio orchard into connected, cuttable tree models for a virtual-reality pruning simulator. 3D models, results, video tutorials and the reports.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"></script>
+</head>
+<body>
+
+<header class="top"><div class="wrap">
+  <a class="brand" href="./">orchard3d</a>
+  <nav aria-label="Page"><a href="#trees">3D trees</a><a href="#how">How it works</a><a href="#results">Results</a><a href="#videos">Videos</a><a href="#downloads">Reports</a><a href="results.html">Full results</a></nav>
+</div></header>
+
+<div class="hero">
+  <img src="img/orchard.jpg" alt="The MIR3 plot rebuilt in Unity: leafless pistachio trees made by the pipeline, standing on grass under a blue sky">
+  <div class="cap"><div class="wrap">
+    <h1>Pistachio trees from drone scans, ready to prune in VR</h1>
+    <p>orchard3d turns a drone photogrammetry scan of an orchard into one model per tree: a closed, lightweight mesh that knows which branch every vertex belongs to, so a cut in a virtual-reality pruning simulator removes exactly the wood beyond it.</p>
+    <div class="btns"><a class="btn solid" href="#downloads">Read the report</a><a class="btn" href="https://github.com/JavideuS/orchard3d">Code on GitHub</a><a class="btn" href="#trees">See the trees in 3D</a></div>
+  </div></div>
+</div>
+
+<div class="wrap">
+<div class="lede">
+  <div class="figs">
+    <div><b>286</b><span>trees modelled from three plot scans (257 M points); 117 ready for the simulator</span></div>
+    <div><b>1 cmd</b><span>per plot, automatic and deterministic: a rerun gives byte-identical files</span></div>
+    <div><b>75%</b><span>of limbs cut out over 0.2 m are put back on the right limb (PyTLidar 20%)</span></div>
+    <div><b>0</b><span>loose pieces per tree, where PyTLidar leaves 34 on the same clean clouds</span></div>
+  </div>
+</div>
+
+<section id="trees">
+  <h2>The trees in 3D</h2>
+  <div class="viewer">
+    <div>
+      <model-viewer id="mv" src="models/MIR3_T51.glb" alt="3D model of pistachio tree MIR3_T51 made by the pipeline" camera-controls auto-rotate auto-rotate-delay="0" rotation-per-second="18deg" interaction-prompt="none" touch-action="pan-y" shadow-intensity="1" shadow-softness="0.8" exposure="1.05" environment-image="neutral" camera-orbit="30deg 78deg auto" field-of-view="30deg" loading="lazy"></model-viewer>
+      <div class="pick" role="group" aria-label="Choose a tree" id="pick"></div>
+      <p class="meta" id="mvmeta"></p>
+    </div>
+    <div class="col">
+      <p>These are four trees of the MIR3 plot exactly as the headset receives them, at the level of detail it shows from a few metres away. Drag to turn them, scroll or pinch to zoom.</p>
+      <ul class="list">
+        <li><b>Faithful.</b> Trunk, limbs and branching follow the scan. Gaps are bridged so the tree stays in one piece, but missing twigs are not invented.</li>
+        <li><b>Cuttable.</b> Each tree is one closed piece of wood. Every vertex stores its branch and its distance along it, so the simulator knows what falls when a branch is cut.</li>
+        <li><b>Lightweight.</b> 15k to 60k triangles at full detail, scaled to the tree, with lighter versions for distance. A standalone headset can show a whole orchard.</li>
+        <li><b>Coloured by the scan.</b> The bark colour comes from the drone photos through the point cloud.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="how">
+  <h2>From a drone scan to a tree you can cut</h2>
+  <div class="two">
+    <div class="col">
+      <p>The input is a coloured point cloud of a whole plot, here reconstructed with Agisoft Metashape from drone photos of a leafless pistachio orchard. Such clouds hold only the bark surface, seen mostly from above, with gaps where the camera saw too little, and every car, stake and touching crown in the plot.</p>
+      <ol class="stages" start="0">
+        <li><b>Extract</b> every tree: find the ground, the trunks, and the crown pieces that belong to each.</li>
+        <li><b>Clean</b> the tree's cloud: outliers and duplicate points out.</li>
+        <li><b>Skeleton</b>: branch lines and radii from slices of the cloud, joined across gaps along the branch direction and centred on the bark.</li>
+        <li><b>Mesh</b> in Blender: one closed piece of wood with branch data on every vertex.</li>
+        <li><b>Validate</b>: usable, borderline, young or rejected.</li>
+        <li><b>Package</b> for the simulator: mesh, levels of detail, branch hierarchy, colliders.</li>
+        <li><b>Orchard</b> scenes: every packaged tree at its real place on the ground.</li>
+        <li><b>Structure</b>: crotch, scaffold limbs, branch orders and metrics per tree.</li>
+      </ol>
+      <p>Stages 1 to 7 accept any single-tree cloud, so the pipeline is not tied to drones or to pistachio.</p>
+    </div>
+    <figure style="margin-top:0"><img src="img/pipeline.jpg" alt="Diagram of the pipeline: plot scan, ground removed, trees split, then per tree the clean cloud, skeleton, closed mesh, verdict, levels of detail, the Unity orchard scene and the labelled structure"><figcaption><b>The stages</b> on plot MIR1 and its tree MIR1_T08.</figcaption></figure>
+  </div>
+</section>
+
+<section id="results">
+  <h2>How good are the trees?</h2>
+  <div class="two">
+    <div class="col">
+      <p>The models were compared with PyTLidar, the Python port of the widely used TreeQSM, run on the same clean clouds. The comparison asks what a trainee pruning the tree needs: limbs on the right branch after a gap, no wood floating in the air, a sensible wood volume. A close fit to the points comes second.</p>
+      <div class="scroll"><table>
+        <thead><tr><th>46 trees with both models</th><th class="n">Ours</th><th class="n">PyTLidar</th></tr></thead>
+        <tbody id="score"></tbody>
+      </table></div>
+      <p>They were also drawn over the drone photos with each photo's own camera. Both methods match the real trees about equally (silhouette F1 0.80–0.83 for ours, 0.81–0.85 for PyTLidar). Ours draws slightly more wood where the photo has none, mostly the joins that keep each tree in one cuttable piece. That is a small price for a tree that never leaves wood floating in VR.</p>
+      <p><a href="results.html">All results, with the limits of each check →</a></p>
+    </div>
+    <figure style="margin-top:0"><img src="img/photo_model_mir3_t56.gif" alt="Drone photos of tree MIR3_T56 from four sides, alternating with the 3D model drawn over the same photos"><figcaption><b>MIR3_T56 from four sides</b>: the drone photo, then our model drawn over it with that photo's own camera.</figcaption></figure>
+  </div>
+</section>
+
+<section id="videos">
+  <h2>Video tutorials</h2>
+  <p class="col">Short walkthroughs, recorded from a fresh clone of the repository.</p>
+  <div class="cards" id="videolist"></div>
+</section>
+
+<section id="downloads">
+  <h2>Reports and code</h2>
+  <div class="cards">
+    <a class="card" href="downloads/orchard3d_report.pdf"><div class="body">
+      <h3>Report</h3>
+      <p>The work in six pages: goal, method, main results, what was considered and set aside, limitations and future work.</p>
+      <span class="meta">PDF · 6 pages · 0.7 MB</span></div></a>
+    <a class="card" href="downloads/orchard3d_report_extended.pdf"><div class="body">
+      <h3>Extended report</h3>
+      <p>Every stage with its parameters and the reasoning behind each value, what was tried and rejected, the full evaluation and its limits.</p>
+      <span class="meta">PDF · 64 pages · 17 MB</span></div></a>
+    <a class="card" href="https://github.com/JavideuS/orchard3d"><div class="body">
+      <h3>Code</h3>
+      <p>The pipeline, the evaluation and the figures. The README explains how to run a plot or a single tree.</p>
+      <span class="meta">GitHub · Python, Blender</span></div></a>
+  </div>
+  <h3>How to cite</h3>
+<pre class="cite">@techreport{gonzalez2026orchard3d,
+  author      = {Javier Gonz{\'a}lez Villasmil},
+  title       = {From drone scans to prunable trees: individual tree models
+                 for a virtual-reality pruning simulator},
+  institution = {Centre for Automation and Robotics (CAR), CSIC-UPM},
+  type        = {JAE Intro ICU fellowship report},
+  year        = {2026},
+  url         = {https://github.com/JavideuS/orchard3d}
+}</pre>
+</section>
+
+<footer>
+  <p>Javier González Villasmil, JAE Intro ICU 2026 fellowship at the Centre for Automation and Robotics (CAR, CSIC-UPM), supervised by Joao Valente.</p>
+  <p>Code under the MIT license; reports, figures and videos under CC BY 4.0. The scans and the simulator are not public.</p>
+  <p>This site was written with the help of an AI assistant. Every number and figure on it comes from the pipeline and the reports.</p>
+</footer>
+</div>
+
+<script>
+{
+// [tree id, triangles at this level of detail, height in m]
+const trees = [["MIR3_T51", 16850, 5.0], ["MIR3_T16", 42049, 6.2], ["MIR3_T56", 20795, 4.8], ["MIR3_T11", 19047, 4.4]];
+const mv = document.getElementById("mv"), meta = document.getElementById("mvmeta"), pick = document.getElementById("pick");
+const show = (i) => {
+  const [id, tri, h] = trees[i];
+  mv.src = `models/${id}.glb`;
+  mv.alt = `3D model of pistachio tree ${id} made by the pipeline`;
+  meta.textContent = `${id} · ${(tri / 1000).toFixed(1)}k triangles · ${h.toFixed(1)} m tall`;
+  [...pick.children].forEach((b, j) => b.setAttribute("aria-pressed", j === i));
+};
+pick.innerHTML = trees.map(([id]) => `<button type="button" aria-pressed="false">${id}</button>`).join("");
+[...pick.children].forEach((b, i) => b.addEventListener("click", () => show(i)));
+show(0);
+
+const score = [
+  ["Cut limbs put back right, 0.2 / 0.5 / 1.0 m gap", "75 / 54 / 20%", "20 / 3 / 5%", 0],
+  ["Loose pieces per tree", "0", "33.7", 0],
+  ["U-turns per tree", "0.5", "10.0", 0],
+  ["Wood volume ~ trunk cross-section, R²", "0.73", "0.65", 0],
+  ["Surface fit (PCC, 2 cm)", "70%", "54%", 0],
+  ["Invented wood share", "0.24", "0.21", 1]];
+document.getElementById("score").innerHTML = score.map(([l, a, b, best]) =>
+  `<tr><td>${l}</td><td class="n${best === 0 ? " best" : ""}">${a}</td><td class="n${best === 1 ? " best" : ""}">${b}</td></tr>`).join("");
+
+// Videos: paste the YouTube video id (the part after "v=") once a video is online.
+const videos = [
+  ["1 · From a fresh clone to a tree", "Install, where the data goes, one tree from a cloud file, then a whole plot, and where the outputs land.", ""],
+  ["2 · Reading the results", "Verdicts and how to overrule them, what a tree package holds, the structure metrics, the scorecard and the photo check.", ""]];
+document.getElementById("videolist").innerHTML = videos.map(([t, d, id]) => `<div class="card">
+  <div class="frame">${id ? `<iframe src="https://www.youtube-nocookie.com/embed/${id}" title="${t}" loading="lazy" allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>` : "coming soon"}</div>
+  <div class="body"><h3>${t}</h3><p>${d}</p></div></div>`).join("");
+}
+</script>
+</body>
+</html>

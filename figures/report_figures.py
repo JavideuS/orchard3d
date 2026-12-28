@@ -410,7 +410,7 @@ def compose_overview(out_dir, pan, tree, g):
         [("d_clean.png", "1  Clean tree cloud", B), ("e_skeleton.png", "2  Skeleton\n(line width = radius)", B),
          ("f_mesh.png", "3  Closed mesh\n(scan colours)", B), ("g_validate.png", "4  Validate\n(verdict per tree)", B)],
         [("h_lods.png", "5  Package\n(levels of detail by distance)", B), (orchard, "6  Orchard scene\n(Unity, MIR3)", C),
-         ("j_order.png", f"7  Structure\n({g['n_scaffolds']} scaffolds, orders)", B)],
+         ("j_order.png", f"7  Structure from the skeleton\n({g['n_scaffolds']} scaffolds, orders)", B)],
     ]
     widths = [[1.5, 1.5, 1.5], [0.9, 0.9, 0.9, 1.9], [1.5, 1.6, 0.9]]
     fig = plt.figure(figsize=(12, 12))
@@ -429,7 +429,8 @@ def compose_overview(out_dir, pan, tree, g):
             axes.append(ax); row_of.append(r)
     idx = {name: i for i, (name, *_ ) in enumerate(f for row in rows for f in row)}
     labels = {"g_validate.png": "far = share of points in pieces far from the tree\nwood = total branch length",
-              "h_lods.png": "triangles; used at distance"}
+              "h_lods.png": "triangles; used at distance",
+              orchard: "packaged trees (5) placed on the ground\nand at the positions found in stage 0"}
     for name, txt in labels.items():
         axes[idx[name]].set_xlabel(txt, fontsize=12)
     names = ["trunk", "order 1", "order 2", "order 3", "4+"]
@@ -441,7 +442,12 @@ def compose_overview(out_dir, pan, tree, g):
     box = lambda ax: inv.transform(ax.get_window_extent())       # [[x0, y0], [x1, y1]]
     top = lambda ax: inv.transform(ax.title.get_window_extent())[1, 1]
     arrow = dict(arrowstyle="-|>", mutation_scale=18, lw=1.6, color="0.25")
+    # arrows follow the data: stage 6 takes the packaged trees (5) and stage 7 only the skeleton (2),
+    # so nothing flows from 6 to 7 (its input is named in its title instead)
+    no_arrow_into = {idx["j_order.png"]}
     for k in range(len(axes) - 1):
+        if k + 1 in no_arrow_into:
+            continue
         a_, b_ = box(axes[k]), box(axes[k + 1])
         if row_of[k] == row_of[k + 1]:   # within a row: right edge -> left edge
             y = (max(a_[0, 1], b_[0, 1]) + min(a_[1, 1], b_[1, 1])) / 2

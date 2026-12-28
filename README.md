@@ -42,12 +42,42 @@ Requirements:
 - **PDAL 2.10** on `PATH` as `pdal` (ground filter in Stage 0)
 
 ```bash
+git clone https://github.com/JavideuS/orchard3d.git && cd orchard3d
 python -m venv .venv && source .venv/bin/activate     # or any environment you already use
 pip install -r requirements.txt
-pipeline/run_plot.sh MIR3                             # one plot, end to end
 ```
 
 The scripts use `python` from the active environment; set `PY=/path/to/python` to override.
+
+### Where files go
+
+The point clouds are not in the repository. The scripts read them from a **data folder**: `Dataset/` next to
+the repository, or any folder named by `ORCHARD_DATA`. Everything the pipeline writes goes to `work/`,
+`packages/` and `exports/` inside the repository (ignored by git).
+
+```
+Dataset/                       the data folder (or: export ORCHARD_DATA=/path/to/your/folder)
+├── <PLOT>.laz                 a whole plot, e.g. MIR3.laz: input of run_plot.sh <PLOT>
+└── trees_unzipped/trees/      single-tree clouds run by name, e.g. Tree_002.laz: run_all.sh Tree_002
+orchard3d/                     this repository
+├── work/<PLOT>/trees/<id>/    every file of one tree (cloud, skeleton, mesh 04_tree.glb, verdict)
+├── packages/<PLOT>/           what the simulator loads (usable trees only)
+└── exports/<PLOT>/            recoloured point clouds
+```
+
+A cloud must be a LAZ or LAS file in metres with RGB colour, z up. Photogrammetry clouds work as they come.
+
+### Three ways to run
+
+```bash
+pipeline/run_all.sh path/to/mytree.laz     # 1. one tree from any single-tree cloud (about 1-3 min);
+                                           #    outputs in work/given/trees/mytree/
+pipeline/run_plot.sh MIR3                  # 2. a whole plot: finds the trees, then builds, checks and packages each
+pipeline/run_all.sh MIR3_T51               # 3. one tree of a plot again, after step 2 has cut it out
+```
+
+A plot tree (`MIR3_T51`) has no cloud until `run_plot.sh MIR3` has cut it from the plot, so (3) only works
+after (2). Open `04_tree.glb` in Blender or any glTF viewer to see the result.
 
 ## Results (Dec 20, 2026; all 286 trees)
 
@@ -162,3 +192,12 @@ code/
 - a second rater for the labels;
 - generative completion of the wood the scan misses past the classical limit;
 - the simulator's cutting tool.
+
+## License
+
+- **Code:** MIT (`LICENSE`).
+- **Reports, figures, project page and videos** (`site/`, `docs/img/`): CC BY 4.0, free to reuse with credit.
+- **Not included and not covered:** the point clouds, the drone photos and the Unity simulator project.
+
+Project page: `site/` (published by `.github/workflows/pages.yml`; `site/update_assets.py` refreshes the
+models and reports it serves).

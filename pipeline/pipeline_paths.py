@@ -21,9 +21,15 @@ reviews stay shared.
 
 Tree ids: <PLOT>_T<N> for Stage 0 trees (MIR2_T013), anything else (Tree_001) is "given".
 
+Inputs (not in the repo) live in the data folder: ORCHARD_DATA, by default Dataset/ next to the repo.
+    <DATA>/<PLOT>.laz                  a whole plot (Stage 0 input): run_plot.sh <PLOT>
+    <DATA>/trees_unzipped/trees/<Tree_ID>.laz   single-tree clouds run by id (the hand-cut trees)
+Any other single-tree cloud can be given to run_all.sh as a file; its outputs go to work/given/trees/<file name>/.
+
 As a command (for shell scripts):
     pipeline_paths.py dir <Tree_ID>      the tree's folder
     pipeline_paths.py source <Tree_ID>   its input cloud (Phase 1)
+    pipeline_paths.py cloud <PLOT>       the plot's cloud (Stage 0)
     pipeline_paths.py trees <PLOT>       the plot's current tree ids, one per line
     pipeline_paths.py args <stage>       extra arguments of a stage in this variant (02_skeleton, 02b_clean_skeleton)
 """
@@ -37,11 +43,12 @@ ROOT = Path(__file__).resolve().parents[1]
 MAIN_WORK = ROOT / "work"
 WORK = Path(os.environ["ORCHARD_WORK"]).resolve() if os.environ.get("ORCHARD_WORK") else MAIN_WORK
 GIVEN = "given"
+DATA = Path(os.environ["ORCHARD_DATA"]).expanduser().resolve() if os.environ.get("ORCHARD_DATA") else ROOT.parent / "Dataset"
 # The trees shown in the report and presentations (Dec 7): the four MIR3 trees Joao flew photo orbits
 # around (DJI_202602251123_005, docs/notes/photo_analysis.md), so every model can be checked against the real
 # tree. All four have verdict usable. Order: T51 first (most visible fine wood, reference orbit).
 SHOWCASE_TREES = ["MIR3_T51", "MIR3_T16", "MIR3_T56", "MIR3_T11"]
-GIVEN_SOURCES = ROOT.parent / "Dataset" / "trees_unzipped" / "trees"
+GIVEN_SOURCES = DATA / "trees_unzipped" / "trees"
 # Metashape project each plot's cloud was exported from (next to the repo, not included). MIR3: the 287 orbit photos
 # of DJI_202602251123_005, received Dec 20; their cameras are the photo checks' poses (evaluation/photo_cameras.py).
 METASHAPE_PROJECTS = {"MIR3": ROOT.parent / "tree1feb.files" / "tree1feb.psx"}
@@ -78,6 +85,10 @@ def plot_dir(plot):
     return WORK / plot
 
 
+def plot_cloud(plot):
+    return DATA / f"{plot}.laz"
+
+
 def tree_dir(tree_id):
     return plot_dir(plot_of(tree_id)) / "trees" / tree_id
 
@@ -107,6 +118,8 @@ if __name__ == "__main__":
         print(tree_dir(arg))
     elif cmd == "source":
         print(source_laz(arg))
+    elif cmd == "cloud":
+        print(plot_cloud(arg))
     elif cmd == "args":
         print(" ".join(stage_args(arg)))
     elif cmd == "trees":

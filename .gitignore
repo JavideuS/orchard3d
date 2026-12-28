@@ -19,3 +19,6 @@ __pycache__/
 .venv/
 .vscode/
 .idea/
+
+# Project page: the showcase models it serves (copied by site/update_assets.py)
+!site/models/*.glb

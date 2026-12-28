@@ -40,7 +40,7 @@ from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filt
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pipeline"))  # shared pipeline_paths module
-from pipeline_paths import ROOT, plot_dir
+from pipeline_paths import ROOT, plot_cloud, plot_dir
 
 CHUNK = 5_000_000
 
@@ -54,7 +54,7 @@ def main():
     ap.add_argument("--area-floor", type=float, default=0.75,
                     help="large-shadow lift target, x the plot's median brightness (MIR1: 0.9)")
     ap.add_argument("--unity-project", type=Path, default=ROOT.parent / "My_VR_tree" / "My_VR_tree")
-    ap.add_argument("--laz", type=Path, help="plot cloud (default: ../Dataset/<PLOT>.laz)")
+    ap.add_argument("--laz", type=Path, help="plot cloud (default: <ORCHARD_DATA>/<PLOT>.laz, pipeline_paths.plot_cloud)")
     args = ap.parse_args()
 
     env_dir = args.unity_project / "Assets" / "Environments" / args.plot
@@ -76,7 +76,7 @@ def main():
     count = np.zeros(W * H)
     veg_n = np.zeros(W * H)
     low_n = np.zeros(W * H)
-    laz = args.laz or ROOT.parent / "Dataset" / f"{args.plot}.laz"
+    laz = args.laz or plot_cloud(args.plot)
     total = kept = 0
     scale = None
     with laspy.open(laz) as r:

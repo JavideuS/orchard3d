@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # One plot, end to end:  pipeline/run_plot.sh <PLOT>      (PLOT = MIR1, MIR2, ... or "given")
 #
-#   1. Stage 0     00_extract_trees.py ../Dataset/<PLOT>.laz work/<PLOT> --plot   (not for "given")
+#   1. Stage 0     00_extract_trees.py <DATA>/<PLOT>.laz work/<PLOT> --plot   (not for "given")
+#                  DATA: ORCHARD_DATA, by default Dataset/ next to the repo (pipeline_paths.py)
 #   2. trees       run_all.sh (Phases 1-3 + validation) on every tree that needs it: no 04_tree.glb
 #                  yet, or a tree cloud newer than it (Stage 0 rewrites a tree only when its points
 #                  change), so an interrupted run carries on where it stopped
@@ -24,8 +25,13 @@ FROM=${FROM:-1}
 step() { echo "[$(date +%H:%M:%S)] $P: $*"; }
 
 if [[ $FROM -le 1 && $P != given ]]; then
+  CLOUD=$($PY pipeline/pipeline_paths.py cloud "$P")
+  if [[ ! -f $CLOUD ]]; then
+    echo "no plot cloud at $CLOUD: put <PLOT>.laz in the data folder, or point ORCHARD_DATA at the folder that has it" >&2
+    exit 1
+  fi
   step "1 Stage 0 (log $LOGS/00_extract.log)"
-  $PY -u pipeline/00_extract_trees.py "../Dataset/$P.laz" "work/$P" --plot > "$LOGS/00_extract.log" 2>&1
+  $PY -u pipeline/00_extract_trees.py "$CLOUD" "work/$P" --plot > "$LOGS/00_extract.log" 2>&1
   grep -E '^(tree ids|tree files|trees:|done)' "$LOGS/00_extract.log" | sed 's/^/    /'
 fi
 mapfile -t TREES < <($PY pipeline/pipeline_paths.py trees "$P")

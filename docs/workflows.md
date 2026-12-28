@@ -9,7 +9,7 @@ run from the repo root, in the environment of `requirements.txt`. The folder REA
 pipeline/run_plot.sh MIR3                 # stage 0, every tree, validation, packages, exports, check scenes
 ```
 
-- **A new plot:** put `<PLOT>.laz` in `../Dataset/`. If stage 0 misses or merges trunks, set overrides in
+- **A new plot:** put `<PLOT>.laz` in the data folder (`../Dataset/`, or the folder `ORCHARD_DATA` names). If stage 0 misses or merges trunks, set overrides in
   `configs/<PLOT>.json` (`configs/README.md`).
 - **Check the verdicts by eye:** open `work/<PLOT>/check_by_verdict.blend`, or the Unity check scene.
   Write your verdicts in `reviews/<PLOT>.json`, then `FROM=3 pipeline/run_plot.sh <PLOT>`.

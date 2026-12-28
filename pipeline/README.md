@@ -15,7 +15,7 @@ Both use `python` from the active environment (`PY=...` to override) and `blende
 
 | File | Input → output (in `work/`) | Notes |
 |---|---|---|
-| `00_extract_trees.py` | `Dataset/<PLOT>.laz` → `<PLOT>/trees/<id>/00_tree.laz`, `00_dtm.npz`, `tree_ids.json` | Streams the plot in chunks; calls `pdal` for the ground filter; reads `configs/<PLOT>.json` |
+| `00_extract_trees.py` | `<data folder>/<PLOT>.laz` → `<PLOT>/trees/<id>/00_tree.laz`, `00_dtm.npz`, `tree_ids.json` | Streams the plot in chunks; calls `pdal` for the ground filter; reads `configs/<PLOT>.json` |
 | `01_prepare.py` | tree `.laz` → `01_clean.ply`, `01_voxel40mm.ply`, `metadata.json` | Trunk base moved to (0, 0, 0); UTM offset kept in `metadata.json` |
 | `crotch_rule.py` | (module) | The crotch (where the trunk ends) from the cloud's slices and the skeleton fork; used by `06_qsm.py`, `trunk_measures.py`, the label tools and the hybrid baseline |
 | `shape_checks.py` | (module) | U-turn check on any skeleton; used by the quality metric (C5) |

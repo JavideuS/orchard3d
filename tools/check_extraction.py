@@ -23,8 +23,7 @@ from scipy.spatial import cKDTree
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pipeline"))  # shared pipeline_paths module
-from pipeline_paths import ROOT, plot_dir, source_laz
-REFS = ROOT.parent / "Dataset" / "trees_unzipped" / "trees"
+from pipeline_paths import GIVEN_SOURCES as REFS, plot_dir, source_laz
 MATCH_M = 0.005
 
 
