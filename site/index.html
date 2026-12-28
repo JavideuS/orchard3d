@@ -94,7 +94,7 @@
 
 <section id="videos">
   <h2>Video tutorials</h2>
-  <p class="col">Short walkthroughs, recorded from a fresh clone of the repository.</p>
+  <p class="col">An overview, then two walkthroughs recorded from a fresh clone of the repository.</p>
   <div class="cards" id="videolist"></div>
 </section>
 
@@ -159,13 +159,14 @@ const score = [
 document.getElementById("score").innerHTML = score.map(([l, a, b, best]) =>
   `<tr><td>${l}</td><td class="n${best === 0 ? " best" : ""}">${a}</td><td class="n${best === 1 ? " best" : ""}">${b}</td></tr>`).join("");
 
-// Videos: paste the YouTube video id (the part after "v=") once a video is online.
+// Videos: [title, description, YouTube id (the part after youtu.be/ or v=)]
 const videos = [
-  ["1 · From a fresh clone to a tree", "Install, where the data goes, one tree from a cloud file, then a whole plot, and where the outputs land.", ""],
-  ["2 · Reading the results", "Verdicts and how to overrule them, what a tree package holds, the structure metrics, the scorecard and the photo check.", ""]];
+  ["Overview", "The project in short: from the drone scan to trees you can prune in VR.", "29R4cKRYuQg"],
+  ["Part 1 · How to use", "From a fresh clone: install, where the data goes, one tree from a cloud file, a whole plot, and where the outputs land.", "NWreRvFCK9o"],
+  ["Part 2 · How to read the results", "Verdicts, what a tree package holds, the trees in Unity, the structure metrics, the scorecard and the photo check.", "8VyHIa52xg8"]];
 document.getElementById("videolist").innerHTML = videos.map(([t, d, id]) => `<div class="card">
   <div class="frame">${id ? `<iframe src="https://www.youtube-nocookie.com/embed/${id}" title="${t}" loading="lazy" allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>` : "coming soon"}</div>
-  <div class="body"><h3>${t}</h3><p>${d}</p></div></div>`).join("");
+  <div class="body"><h3>${t}</h3><p>${d}</p>${id ? `<a class="meta" href="https://youtu.be/${id}">Watch on YouTube</a>` : ""}</div></div>`).join("");
 }
 </script>
 </body>

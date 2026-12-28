@@ -16,6 +16,14 @@ plot.laz ──► 0 Extract ──► 1 Clean ──► 2 Skeleton ──► 3 
                                             └──► 7 Structure: crotch, scaffolds, branch order, metrics per tree
 ```
 
+## Videos and project page
+
+- [Overview](https://youtu.be/29R4cKRYuQg): the project in short
+- [Part 1, how to use](https://youtu.be/NWreRvFCK9o): from a fresh clone to a tree and a whole plot
+- [Part 2, how to read the results](https://youtu.be/8VyHIa52xg8): verdicts, packages, Unity, structure metrics, scorecard
+
+Project page with the 3D trees, the results and the reports: <https://javideus.github.io/orchard3d/> (built from `site/`).
+
 ## Repository
 
 ```
