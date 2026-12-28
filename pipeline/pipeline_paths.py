@@ -26,6 +26,9 @@ Inputs (not in the repo) live in the data folder: ORCHARD_DATA, by default Datas
     <DATA>/trees_unzipped/trees/<Tree_ID>.laz   single-tree clouds run by id (the hand-cut trees)
 Any other single-tree cloud can be given to run_all.sh as a file; its outputs go to work/given/trees/<file name>/.
 
+The Unity project the unity/ scripts write into (not in the repo): UNITY_PROJECT, by default My_VR_tree/My_VR_tree
+next to the repo. Without one, those scripts skip (run_plot.sh step 6) or stop with a message.
+
 As a command (for shell scripts):
     pipeline_paths.py dir <Tree_ID>      the tree's folder
     pipeline_paths.py source <Tree_ID>   its input cloud (Phase 1)
@@ -49,6 +52,8 @@ DATA = Path(os.environ["ORCHARD_DATA"]).expanduser().resolve() if os.environ.get
 # tree. All four have verdict usable. Order: T51 first (most visible fine wood, reference orbit).
 SHOWCASE_TREES = ["MIR3_T51", "MIR3_T16", "MIR3_T56", "MIR3_T11"]
 GIVEN_SOURCES = DATA / "trees_unzipped" / "trees"
+UNITY_PROJECT = (Path(os.environ["UNITY_PROJECT"]).expanduser().resolve() if os.environ.get("UNITY_PROJECT")
+                 else ROOT.parent / "My_VR_tree" / "My_VR_tree")
 # Metashape project each plot's cloud was exported from (next to the repo, not included). MIR3: the 287 orbit photos
 # of DJI_202602251123_005, received Dec 20; their cameras are the photo checks' poses (evaluation/photo_cameras.py).
 METASHAPE_PROJECTS = {"MIR3": ROOT.parent / "tree1feb.files" / "tree1feb.psx"}
@@ -83,6 +88,11 @@ def plot_of(tree_id):
 
 def plot_dir(plot):
     return WORK / plot
+
+
+def is_unity_project(path):
+    """True if the folder is a Unity project (has ProjectSettings/ProjectVersion.txt)."""
+    return (Path(path) / "ProjectSettings" / "ProjectVersion.txt").is_file()
 
 
 def plot_cloud(plot):

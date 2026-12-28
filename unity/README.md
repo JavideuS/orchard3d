@@ -1,6 +1,6 @@
 # unity/
 
-Unity-side helpers: they write data into a Unity project (default `../My_VR_tree/My_VR_tree`, `--unity-project` to change), where editor scripts in that project build the scenes. Not needed to produce the trees themselves.
+Unity-side helpers: they write data into a Unity project (`UNITY_PROJECT`, by default `../My_VR_tree/My_VR_tree`; `--unity-project` to change), where editor scripts in that project build the scenes. Not needed to produce the trees themselves: without a Unity project, `run_plot.sh` skips its Unity check scene and the other scripts stop with a message. The project is not public.
 
 | File | What it does |
 |---|---|

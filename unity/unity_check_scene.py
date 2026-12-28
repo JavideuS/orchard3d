@@ -21,7 +21,7 @@ from pathlib import Path
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pipeline"))  # shared pipeline_paths module
-from pipeline_paths import ROOT, plot_dir, plot_trees, tree_dir
+from pipeline_paths import UNITY_PROJECT, is_unity_project, plot_dir, plot_trees, tree_dir
 UNITY = Path.home() / "Unity/Hub/Editor/{version}/Editor/Unity"
 
 
@@ -29,10 +29,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("plot")
     ap.add_argument("--verdicts", nargs="+", default=["borderline", "reject"])
-    ap.add_argument("--unity-project", type=Path, default=ROOT.parent / "My_VR_tree" / "My_VR_tree")
+    ap.add_argument("--unity-project", type=Path, default=UNITY_PROJECT, help="default: UNITY_PROJECT (pipeline_paths)")
     ap.add_argument("--material", default="Assets/TreeBark/TreeBark.mat")
     ap.add_argument("--build", action="store_true", help="build the scene now with Unity in batch mode")
     args = ap.parse_args()
+    if not is_unity_project(args.unity_project):   # e.g. a fresh clone: nothing to write into
+        print(f"{args.plot}: no Unity project at {args.unity_project}, check scene skipped "
+              "(set UNITY_PROJECT or --unity-project)")
+        return
 
     out = args.unity_project / "Assets" / "TreeChecks" / args.plot
     trees, copies = [], []

@@ -30,6 +30,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pipeline"))  # shared pipeline_paths module
+from pipeline_paths import UNITY_PROJECT  # noqa: E402
+
 import numpy as np
 from PIL import Image
 
@@ -119,8 +122,7 @@ def main():
     ap.add_argument("source", type=Path)
     ap.add_argument("--name", required=True, help="short name, used for file names, e.g. Pine")
     ap.add_argument("--material", help="material name (default TreeBark_<name>)")
-    ap.add_argument("--unity-project", type=Path,
-                    default=Path(__file__).resolve().parents[2] / "My_VR_tree" / "My_VR_tree")
+    ap.add_argument("--unity-project", type=Path, default=UNITY_PROJECT, help="default: UNITY_PROJECT (pipeline_paths)")
     ap.add_argument("--size", type=int, default=2048)
     ap.add_argument("--license", default="CC0 1.0 Universal (check the source)")
     args = ap.parse_args()

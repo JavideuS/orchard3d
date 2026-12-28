@@ -24,7 +24,7 @@ import numpy as np
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pipeline"))  # shared pipeline_paths module
-from pipeline_paths import ROOT
+from pipeline_paths import UNITY_PROJECT
 
 SR = 44100
 rng = np.random.default_rng(7)
@@ -185,7 +185,7 @@ def coqui(loop_s=20):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path,
-                    default=ROOT.parent / "My_VR_tree" / "My_VR_tree" / "Assets" / "Environments" / "Audio")
+                    default=UNITY_PROJECT / "Assets" / "Environments" / "Audio")
     ap.add_argument("--spectrogram", type=Path, help="also save a spectrogram sheet (for checking)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
